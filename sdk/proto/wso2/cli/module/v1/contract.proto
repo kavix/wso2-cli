@@ -16,7 +16,7 @@
 
 syntax = "proto3";
 
-// Package wso2.cli.module.v1 is version 1 of the WSO2 CLI module contract: the
+// Package wso2.cli.module.v1 is version 1 of the Choreo CLI module contract: the
 // messages the shell and a product module exchange over the module process's
 // inherited standard input and standard output.
 //
@@ -63,6 +63,9 @@ message Envelope {
     AccessDenied access_denied = 15;
     Result result = 16;
     Problem problem = 17;
+    Confirm confirm = 18;
+    Confirmed confirmed = 19;
+    ConfirmationRefused confirmation_refused = 20;
   }
 }
 
@@ -119,7 +122,7 @@ message Invoke {
   string namespace = 1;
 
   // command_path is the command within the namespace, without the namespace
-  // itself. "wso2 reference status" arrives as ["status"].
+  // itself. "choreo reference status" arrives as ["status"].
   repeated string command_path = 2;
 
   // arguments are the remaining user arguments, unparsed by the shell.
@@ -179,6 +182,18 @@ message InvocationContext {
   // beside the product. Like endpoint it is a location, not a permission: a
   // module calls it with access brokered for the gateway record.
   string gateway_endpoint = 4;
+  // project is the project within the organization the selected context
+  // narrows to, empty when it names none. Like the rest of the context it is
+  // a default for the module to act within, not a permission.
+  string project = 5;
+  // console_endpoint is where the product's web console is served, when the
+  // context records it. A location for links the module puts in its results,
+  // never a service to call. Empty when unknown.
+  string console_endpoint = 6;
+  // organization_handle is the handle that names the organization in a
+  // console's addresses: on Choreo Cloud, the login session's ouHandle. Empty
+  // when unknown.
+  string organization_handle = 7;
 }
 
 // AcquireAccess asks the shell's broker for access to one audience.
@@ -237,6 +252,39 @@ message AccessGranted {
 // policy, so it also owns the failure class, the stable code, and the recovery
 // guidance a user acts on.
 message AccessDenied {
+  Problem problem = 1;
+}
+
+// Confirm asks the shell to put a yes/no question to the person running the
+// command before the module acts on something that cannot be undone.
+//
+// The module states the question, because it alone knows what it is about to
+// delete; the shell decides whether anything may be asked and how the question
+// is drawn, exactly as for its own destructive commands. A module whose command
+// line carried --yes sends no Confirm at all. Carried since protocol version 3.
+//
+// The envelope's invocation_id binds the request to this invocation and its
+// correlation_id pairs it with the answer.
+message Confirm {
+  // question is the complete question to put to the person, such as "Delete
+  // the API abc and every deployment of it? This cannot be undone." The shell
+  // draws it verbatim on standard error with its own yes/no hint.
+  string question = 1;
+}
+
+// Confirmed answers Confirm when the person answered yes. It carries nothing:
+// the answer is the message.
+message Confirmed {}
+
+// ConfirmationRefused answers Confirm in every other case: the person answered
+// no or cancelled, or nothing could be asked because --no-input, CHOREO_NO_INPUT
+// or a standard input that is not a terminal forbade it.
+//
+// The problem is the shell's, not the module's: the shell owns prompting
+// policy, so it also owns the failure class, the stable code, and the recovery
+// guidance, which names --yes when a prompt was forbidden, exactly as for the
+// shell's own destructive commands. A module returns it unchanged.
+message ConfirmationRefused {
   Problem problem = 1;
 }
 

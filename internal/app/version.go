@@ -20,29 +20,38 @@ import (
 	"fmt"
 
 	"github.com/wso2/wso2-cli/internal/output"
+	"github.com/wso2/wso2-cli/internal/skill"
 	shellversion "github.com/wso2/wso2-cli/internal/version"
 	"github.com/wso2/wso2-cli/sdk/problem"
 )
 
-// version reports the shell, protocol, platform, and installed module
-// versions from local state.
+// version reports the shell, protocol, platform, embedded skill, and installed
+// module versions from local state.
 //
 // It reads receipts only. It never launches a module and never opens a network
 // connection, so inventory is safe and works offline. A broken installation
 // becomes a diagnostic on standard error rather than a failed command, so the
 // remaining inventory still reports.
-func (s Shell) version(args []string) error {
+func (s Shell) version(args []string, mode output.Mode) error {
 	if len(args) > 0 {
 		return problem.New(problem.CategoryUsage, "shell.unexpected_argument",
-			fmt.Sprintf("wso2 version takes no arguments, got %q", args[0])).
-			WithRecovery("Run wso2 version.")
+			fmt.Sprintf("choreo version takes no arguments, got %q", args[0])).
+			WithRecovery("Run choreo version.")
 	}
 
 	info := shellversion.Current()
+	embedded, err := skill.Embedded()
+	if err != nil {
+		return err
+	}
+	if mode == output.ModeJSON {
+		return s.versionJSON(info, embedded)
+	}
 	if err := output.Fields(s.Streams.Out, [][2]string{
-		{"WSO2 CLI", info.Shell},
+		{"Choreo CLI", info.Shell},
 		{"Protocol", info.Protocol},
 		{"Platform", info.Platform},
+		{"Skill", fmt.Sprintf("%s from agent-skills@%s", skill.Name, embedded.ShortCommit())},
 	}); err != nil {
 		return err
 	}
@@ -77,4 +86,47 @@ func (s Shell) version(args []string) error {
 		output.Diagnostic(s.Streams.Err, broken.Problem)
 	}
 	return nil
+}
+
+// versionReport is choreo version as JSON.
+type versionReport struct {
+	Shell    string          `json:"shell"`
+	Protocol string          `json:"protocol"`
+	Platform string          `json:"platform"`
+	Skill    versionSkill    `json:"skill"`
+	Modules  []versionModule `json:"modules"`
+}
+
+// versionSkill is the choreo-cli skill this binary ships, which choreo skill
+// install writes: the agent-skills commit it was copied from.
+type versionSkill struct {
+	Name   string `json:"name"`
+	Commit string `json:"commit"`
+}
+
+type versionModule struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Platform string `json:"platform"`
+}
+
+func (s Shell) versionJSON(info shellversion.Info, embedded skill.Source) error {
+	report := versionReport{Shell: info.Shell, Protocol: info.Protocol, Platform: info.Platform,
+		Skill: versionSkill{Name: skill.Name, Commit: embedded.Commit}, Modules: []versionModule{}}
+	store, err := s.store()
+	if err != nil {
+		return err
+	}
+	installed, problems, err := store.Inventory()
+	if err != nil {
+		return err
+	}
+	for _, entry := range installed {
+		report.Modules = append(report.Modules, versionModule{Name: entry.Namespace,
+			Version: entry.Version, Platform: entry.Platform.String()})
+	}
+	for _, broken := range problems {
+		output.Diagnostic(s.Streams.Err, broken.Problem)
+	}
+	return encodeJSON(s.Streams.Out, report)
 }

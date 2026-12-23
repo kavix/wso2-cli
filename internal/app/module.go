@@ -38,19 +38,26 @@ const catalogTimeout = 10 * time.Minute
 
 // The way back from each subcommand's usage refusals.
 const (
-	moduleListUsage    = "Run wso2 product list."
-	moduleInstallUsage = "Run wso2 product install <product> [--channel <channel>], " +
-		"or wso2 product install <product>@<version> to pin an exact version."
-	moduleRemoveUsage = "Run wso2 product remove <product> [--yes] [--dry-run] [--no-input]."
-	moduleUpdateUsage = "Run wso2 product update <product> [--yes] [--dry-run] [--no-input], " +
-		"or wso2 product update --all [--yes] [--dry-run] [--no-input]."
+	moduleListUsage = "Run choreo product list."
+
+	moduleInstallMissing = "Run choreo product list to see the products, " +
+		"then choreo product install <product> [--channel <channel>]."
+	moduleRemoveMissing = "Run choreo product list to see the installed products, " +
+		"then choreo product remove <product> [--yes] [--dry-run]."
+	moduleUpdateMissing = "Run choreo product list to see the installed products, " +
+		"then choreo product update <product>, or choreo product update --all."
+	moduleInstallUsage = "Run choreo product install <product> [--channel <channel>], " +
+		"or choreo product install <product>@<version> to pin an exact version."
+	moduleRemoveUsage = "Run choreo product remove <product> [--yes] [--dry-run] [--no-input]."
+	moduleUpdateUsage = "Run choreo product update <product> [--yes] [--dry-run] [--no-input], " +
+		"or choreo product update --all [--yes] [--dry-run] [--no-input]."
 )
 
-const moduleRecovery = "Run wso2 product list to see what is installed and what can be, " +
-	"wso2 product install <product> to install one, wso2 product update --all to update what is " +
-	"installed, or wso2 product remove <product> to take one off this machine."
+const moduleRecovery = "Run choreo product list to see what is installed and what can be, " +
+	"choreo product install <product> to install one, choreo product update --all to update what is " +
+	"installed, or choreo product remove <product> to take one off this machine."
 
-// moduleCommand builds the wso2 product tree.
+// moduleCommand builds the choreo product tree.
 //
 // Every subcommand below declares its own flags directly (#89): available,
 // install, list, remove, and update all had DisableFlagParsing and hand-scanned
@@ -64,7 +71,7 @@ const moduleRecovery = "Run wso2 product list to see what is installed and what 
 func (s Shell) productCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:                   "product <subcommand>",
-		Short:                 "Install, list, and update the WSO2 product CLIs from the catalog.",
+		Short:                 "Install, list, and update the Choreo product CLIs from the catalog.",
 		Long:                  moduleRecovery,
 		DisableFlagsInUseLine: true,
 		// A RunE is declared for the reason org's and identity's are: Cobra
@@ -73,48 +80,47 @@ func (s Shell) productCommand() *cobra.Command {
 		// subcommand. Never cobra.NoArgs or cobra.ExactArgs here — both bypass
 		// the flag-error hook and exit 70 instead of 64.
 		//
-		// A bare wso2 product is the other arm, and is deliberately not a
+		// A bare choreo product is the other arm, and is deliberately not a
 		// refusal. See helpForBareFamily.
 		RunE: func(command *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return helpForBareFamily(command)
 			}
 			return problem.New(problem.CategoryUsage, "shell.unknown_command",
-				fmt.Sprintf("%q is not a wso2 product subcommand", args[0])).
+				fmt.Sprintf("%q is not a choreo product subcommand", args[0])).
 				WithRecovery(moduleRecovery)
 		},
 	}
-	// The family declares neither shell flag, so every module subcommand
-	// refuses both. Every module lifecycle command renders fixed, non-JSON text
-	// and selects no context: an install or an update names its target as an
-	// argument, not by --context, and its report is prose meant to be read, not
-	// a schema a script parses. moduleinstall_test.go's
-	// TestVerboseInstallKeepsProgressOffStdout confirms by hand that
-	// wso2 product install <product> --output json is refused outright, and this
-	// absence is where that refusal now comes from.
+	// The family takes no --context: an install or an update names its target
+	// as an argument. Under --output json, list renders a document of its own
+	// and the others' prose is carried as a message (ADR 0023).
 	command.AddCommand(s.moduleAvailableCommand(), s.moduleInstallCommand(), s.moduleListCommand(),
 		s.moduleRemoveCommand(), s.moduleUpdateCommand())
 	return command
 }
 
-// moduleAvailableCommand keeps wso2 product available working as the deprecated
-// spelling of wso2 product list, which ADR 0015 merged it into.
+// moduleAvailableCommand keeps choreo product available working as the deprecated
+// spelling of choreo product list, which ADR 0015 merged it into.
 //
 // It is hidden, so help teaches only the one word, and it says so on the
 // diagnostic stream for the reason moduleAliasCommand does: an alias that works
 // silently teaches nobody the new word. The notice repeats the path as typed,
-// so under wso2 module it does not correct a spelling the user never wrote. Its
-// refusals name wso2 product list, since that is the command a corrected
+// so under choreo module it does not correct a spelling the user never wrote. Its
+// refusals name choreo product list, since that is the command a corrected
 // invocation should run.
 func (s Shell) moduleAvailableCommand() *cobra.Command {
 	command := s.moduleListCommand()
 	command.Use = "available"
-	command.Short = "Deprecated spelling of wso2 product list."
+	command.Short = "Deprecated spelling of choreo product list."
 	command.Hidden = true
 	command.RunE = func(command *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintf(s.Streams.Err,
-			"%s is now wso2 product list; run wso2 product list instead.\n", command.CommandPath())
-		return s.moduleList()
+			"%s is now choreo product list; run choreo product list instead.\n", command.CommandPath())
+		mode, err := s.shellOutputMode(command)
+		if err != nil {
+			return err
+		}
+		return s.moduleList(mode)
 	}
 	return command
 }
@@ -125,7 +131,11 @@ func (s Shell) moduleListCommand() *cobra.Command {
 		Short: "List every product: the installed version, and the update or install available.",
 		Args:  noArguments(moduleListUsage),
 		RunE: func(command *cobra.Command, args []string) error {
-			return s.moduleList()
+			mode, err := s.shellOutputMode(command)
+			if err != nil {
+				return err
+			}
+			return s.moduleList(mode)
 		},
 	}
 	// Every module subcommand recovers with its own usage line, so a mistyped
@@ -147,9 +157,9 @@ func (s Shell) moduleInstallCommand() *cobra.Command {
 		Long: "Install one product module from the catalog.\n\n" +
 			"Without a version, the newest version on the chosen release channel that this " +
 			"shell can launch is installed. Naming the product as <product>@<version> installs " +
-			"that exact version and pins it: wso2 product update passes a pinned module over " +
-			"until a plain wso2 product install <product> clears the pin.",
-		Args: exactlyOneArgument("a product to install", moduleInstallUsage),
+			"that exact version and pins it: choreo product update passes a pinned module over " +
+			"until a plain choreo product install <product> clears the pin.",
+		Args: exactlyOneArgument("a product to install", moduleInstallMissing, moduleInstallUsage),
 		RunE: func(command *cobra.Command, args []string) error {
 			// The module may be named as "<module>@<version>" to pin an exact
 			// version; Cut on an absent "@" leaves version empty, which is
@@ -168,7 +178,7 @@ func (s Shell) moduleInstallCommand() *cobra.Command {
 		"Install the newest version on this release channel, instead of the default.")
 	// A tailored FlagErrorFunc, not the root's inherited one: a missing
 	// --channel value or an unknown flag on this command should point back at
-	// this command's own usage rather than at the generic "wso2 help".
+	// this command's own usage rather than at the generic "choreo help".
 	command.SetFlagErrorFunc(func(command *cobra.Command, err error) error {
 		return flagProblemWithRecovery(command, err, moduleInstallUsage)
 	})
@@ -180,7 +190,7 @@ func (s Shell) moduleRemoveCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "remove <product>",
 		Short: "Take one installed product off this machine.",
-		Args:  exactlyOneArgument("the product to remove", moduleRemoveUsage),
+		Args:  exactlyOneArgument("the product to remove", moduleRemoveMissing, moduleRemoveUsage),
 		RunE: func(command *cobra.Command, args []string) error {
 			opts.namespace = args[0]
 			return s.moduleRemove(opts)
@@ -199,7 +209,7 @@ func (s Shell) moduleUpdateCommand() *cobra.Command {
 	var opts updateOptions
 	var all bool
 	command := &cobra.Command{
-		Use:   "update <product> | update --all",
+		Use:   "update (<product> | --all)",
 		Short: "Bring installed products to the newest version their channel publishes.",
 		// Not exactlyOneArgument or noArguments: this command takes zero or one
 		// product name, and which count is valid depends on --all, so the
@@ -215,17 +225,17 @@ func (s Shell) moduleUpdateCommand() *cobra.Command {
 				// contract keyed on this code must not see it change.
 				return problem.New(problem.CategoryUsage, "shell.conflicting_arguments",
 					"--all updates every installed product, so naming one as well is ambiguous").
-					WithRecovery("Run wso2 product update <product>, or wso2 product update --all.")
+					WithRecovery("Run choreo product update <product>, or choreo product update --all.")
 			}
 			if !all && len(opts.namespaces) == 0 {
 				return problem.New(problem.CategoryUsage, "shell.missing_argument",
-					"wso2 product update needs a product, or --all").
-					WithRecovery("Run wso2 product update <product>, or wso2 product update --all.")
+					"choreo product update needs a product, or --all").
+					WithRecovery(moduleUpdateMissing)
 			}
 			if len(opts.namespaces) > 1 {
 				return problem.New(problem.CategoryUsage, "shell.unexpected_argument",
 					fmt.Sprintf("%s takes one argument, got %d", command.CommandPath(), len(opts.namespaces))).
-					WithRecovery("Run wso2 product update <product>, or wso2 product update --all.")
+					WithRecovery("Run choreo product update <product>, or choreo product update --all.")
 			}
 			return s.moduleUpdate(opts)
 		},
@@ -259,7 +269,7 @@ func (s Shell) moduleUpdateCommand() *cobra.Command {
 // a typo would look, for one prompt, like a real module about to be deleted.
 func (s Shell) moduleRemove(opts removeOptions) error {
 	if opts.yes && opts.dryRun {
-		return conflictingConfirmationFlags("wso2 product remove")
+		return conflictingConfirmationFlags("choreo product remove")
 	}
 
 	store, err := s.store()
@@ -318,12 +328,12 @@ func (s Shell) moduleRemove(opts removeOptions) error {
 // Reporting success here would tell a user their module is gone when what is
 // installed is something else under the name they meant.
 func notInstalledProblem(namespace string) problem.Problem {
-	return problem.New(problem.CategoryUsage, "shell.module_not_installed",
+	return problem.New(problem.CategoryNotFound, "shell.module_not_installed",
 		fmt.Sprintf("no %s module is installed", namespace)).
-		WithRecovery("Run wso2 product list to see what is installed.")
+		WithRecovery("Run choreo product list to see what is installed.")
 }
 
-// removeOptions is wso2 product remove's parsed arguments.
+// removeOptions is choreo product remove's parsed arguments.
 type removeOptions struct {
 	namespace string
 	yes       bool
@@ -347,7 +357,7 @@ func conflictingConfirmationFlags(command string) problem.Problem {
 //
 // The recovery is chosen from that same reason rather than fixed, because
 // only one of the three ways out is true at a time. mayPrompt consults
-// --no-input and WSO2_NO_INPUT before it looks at the terminal, so in CI —
+// --no-input and CHOREO_NO_INPUT before it looks at the terminal, so in CI —
 // where a non-interactive control is usually set deliberately — a recovery
 // saying "run this where standard input is a terminal" advises a change that
 // would not alter the outcome. A refusal that already knows which control
@@ -424,12 +434,12 @@ func (s Shell) moduleInstall(namespace string, policy catalog.Policy) error {
 	case installed.PinnedVersion != "":
 		_, err = fmt.Fprintf(s.Streams.Out,
 			"Pinned %s to v%s. It will not be updated until the pin is cleared; "+
-				"run wso2 product install %s to clear it.\n",
+				"run choreo product install %s to clear it.\n",
 			installed.Namespace, installed.PinnedVersion, installed.Namespace)
 	case installed.ClearedPinnedVersion != "":
 		_, err = fmt.Fprintf(s.Streams.Out,
 			"The pin to v%s was cleared; %s follows its release channel again "+
-				"and wso2 product update can move it.\n",
+				"and choreo product update can move it.\n",
 			installed.ClearedPinnedVersion, installed.Namespace)
 	}
 	return err
@@ -456,7 +466,7 @@ func (s Shell) installer() (install.Installer, error) {
 			Origin: catalog.Origin(root),
 			// The client is told where its origin came from and given the
 			// diagnostic log so a failure to reach the origin can name the
-			// actual fix (wso2 config, when a preference chose it) and keep
+			// actual fix (choreo config, when a preference chose it) and keep
 			// the raw transport error under --verbose. See
 			// catalog.Client.originUnreachable.
 			OriginConfigured: catalog.OriginConfigured(root),
@@ -479,14 +489,14 @@ func (s Shell) installer() (install.Installer, error) {
 
 // moduleList names every product the catalog publishes or this machine has
 // installed: the installed version or none, the channel each follows, and the
-// update available on it. ADR 0015 merged wso2 product available into this
+// update available on it. ADR 0015 merged choreo product available into this
 // table, so a product that is not installed is a row saying what installing it
 // would take.
 //
 // The whole report costs one request whatever is installed, because the index
 // carries the latest version per channel and no version history is fetched: a
 // listing selects nothing, and selecting is what a history is for.
-func (s Shell) moduleList() error {
+func (s Shell) moduleList(mode output.Mode) error {
 	installer, err := s.installer()
 	if err != nil {
 		return err
@@ -505,16 +515,20 @@ func (s Shell) moduleList() error {
 			return err
 		}
 		// An unreachable catalog fails only half of this command's question.
-		// What is installed is purely local — wso2 version already answers it
+		// What is installed is purely local — choreo version already answers it
 		// offline — so the installed half is still reported, the update column
 		// says "unknown" rather than guessing, and the catalog failure is
 		// downgraded to a diagnostic (fix round 2, F4). The run exits 0: the
 		// stderr warning, not the exit code, is where the degraded half is
 		// reported, the same contract a corrupt preferences document already
 		// has.
-		return s.moduleListOffline(installer, unreachable)
+		return s.moduleListOffline(installer, unreachable, mode)
 	}
 
+	if mode == output.ModeJSON {
+		return encodeJSONWithNext(s.Streams.Out, productListing(statuses, true),
+			strings.Join(listSummary(statuses), " "))
+	}
 	if len(statuses) == 0 {
 		_, err := fmt.Fprintln(s.Streams.Out, "No products are installed, and the catalog publishes none.")
 		return err
@@ -548,16 +562,20 @@ func (s Shell) moduleList() error {
 // products the catalog publishes and this machine does not have cannot be
 // listed at all, and the summary lines are omitted — every one of them is a
 // claim about the catalog's answer. The warning is what accounts for both,
-// carrying the same recovery the hard failure would have (which names wso2
+// carrying the same recovery the hard failure would have (which names choreo
 // config unset when the "catalog-origin" preference chose the origin). It is
 // given even when nothing is installed, because there it is all that stops an
 // empty report reading as "the catalog offers nothing".
-func (s Shell) moduleListOffline(installer install.Installer, unreachable problem.Problem) error {
+func (s Shell) moduleListOffline(installer install.Installer, unreachable problem.Problem, mode output.Mode) error {
 	statuses, err := installer.CheckLocal()
 	if err != nil {
 		return err
 	}
-	if len(statuses) == 0 {
+	if mode == output.ModeJSON {
+		if err := encodeJSON(s.Streams.Out, productListing(statuses, false)); err != nil {
+			return err
+		}
+	} else if len(statuses) == 0 {
 		if _, err := fmt.Fprintln(s.Streams.Out, "No products are installed."); err != nil {
 			return err
 		}
@@ -574,13 +592,13 @@ func (s Shell) moduleListOffline(installer install.Installer, unreachable proble
 			return err
 		}
 	}
-	output.Diagnostic(s.Streams.Err, problem.New(problem.CategoryModuleProcess, unreachable.Code,
+	output.Diagnostic(s.Streams.Err, problem.New(unreachable.Category, unreachable.Code,
 		"the module catalog could not be reached, so update availability and the products it offers are unknown").
 		WithRecovery(unreachable.Recovery))
 	return nil
 }
 
-// moduleState is the one classification wso2 product list reports.
+// moduleState is the one classification choreo product list reports.
 //
 // The UPDATE column and the summary beneath the table both derive from it, so
 // they cannot disagree. They used to disagree: the column distinguished four
@@ -609,6 +627,22 @@ const (
 	// machine, so Available is what a plain install would take.
 	stateNotInstalled
 )
+
+// word is the state as choreo product list --output json names it.
+func (state moduleState) word() string {
+	switch state {
+	case stateUpdatable:
+		return "updatable"
+	case statePinned:
+		return "pinned"
+	case stateUnpublished:
+		return "not-published"
+	case stateNotInstalled:
+		return "not-installed"
+	default:
+		return "current"
+	}
+}
 
 // stateOf classifies one module. The order matters: a module that is not
 // installed has no pin or installed version for the rest to be about, and a
@@ -670,7 +704,7 @@ func installedSummary(counts map[moduleState]int, installed int) []string {
 	var lines []string
 	if n := counts[stateUpdatable]; n > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"%d %s an update available. Run wso2 product update --all to take %s.",
+			"%d %s an update available. Run choreo product update --all to take %s.",
 			n, pluralize(n, "product has", "products have"), pluralize(n, "it", "them")))
 	}
 	if n := counts[stateCurrent]; n > 0 {
@@ -701,7 +735,7 @@ func notInstalledLine(statuses []install.Status) string {
 	if len(statuses) == 1 {
 		return fmt.Sprintf("1 product is not installed. Run %s to install it.", installCommand(statuses[0]))
 	}
-	line := fmt.Sprintf("%d products are not installed. Run wso2 product install <product> to install one",
+	line := fmt.Sprintf("%d products are not installed. Run choreo product install <product> to install one",
 		len(statuses))
 	var channels []string
 	products := map[string][]string{}
@@ -726,12 +760,12 @@ func notInstalledLine(statuses []install.Status) string {
 
 // followPublishedChannel is the way out for a module whose channel publishes
 // nothing, shared by the list summary and both update renderings so they cannot
-// name different ones. wso2 product list names a product once, on the channel
+// name different ones. choreo product list names a product once, on the channel
 // it follows, so it cannot answer where else one is published; an install
 // naming a channel either moves the module onto one that publishes it or is
 // refused with the channels that do.
 func followPublishedChannel(product string) string {
-	return "Run wso2 product install " + product +
+	return "Run choreo product install " + product +
 		" --channel <channel> to follow a channel that publishes it."
 }
 
@@ -739,7 +773,7 @@ func followPublishedChannel(product string) string {
 // plain install follows stable, so any other channel the row names has to be
 // asked for.
 func installCommand(status install.Status) string {
-	command := "wso2 product install " + status.Namespace
+	command := "choreo product install " + status.Namespace
 	if status.Channel != catalog.ChannelStable {
 		command += " --channel " + status.Channel
 	}
@@ -806,7 +840,7 @@ func updateColumn(status install.Status) string {
 // update is refused keeps the version that was active before the run, and the
 // refusal is reported rather than swallowed.
 //
-// #112 §7 named wso2 product update --all specifically as acting immediately
+// #112 §7 named choreo product update --all specifically as acting immediately
 // with no confirmation, no --yes, and no --dry-run, so the confirmation guards
 // only the unnamed, --all form. The reason is unboundedness, not
 // destructiveness: activate (install.go) never deactivates a module until a
@@ -821,7 +855,7 @@ func updateColumn(status install.Status) string {
 // nothing was going to ask.
 func (s Shell) moduleUpdate(opts updateOptions) error {
 	if opts.yes && opts.dryRun {
-		return conflictingConfirmationFlags("wso2 product update")
+		return conflictingConfirmationFlags("choreo product update")
 	}
 
 	installer, err := s.installer()
@@ -868,7 +902,7 @@ func (s Shell) moduleUpdate(opts updateOptions) error {
 		}
 	}
 
-	// An empty namespace list is wso2 product update --all, so what was asked
+	// An empty namespace list is choreo product update --all, so what was asked
 	// for is logged as it was parsed rather than as it was typed: an update
 	// that moved a module the user did not name is read here.
 	s.log.Debug("updating modules from the catalog",
@@ -914,7 +948,7 @@ func (s Shell) reportUpdateOutcomes(outcomes []install.Outcome) error {
 	return failures[0]
 }
 
-// everythingCurrent reports whether the catalog says wso2 product update
+// everythingCurrent reports whether the catalog says choreo product update
 // --all would update nothing. A catalog that cannot be read answers false, so
 // the run asks as it always did and then reports that failure itself. The
 // statuses read are returned so the caller reports them rather than asking
@@ -934,7 +968,7 @@ func (s Shell) everythingCurrent(installer install.Installer) ([]install.Status,
 	return statuses, true
 }
 
-// reportUpdatePlan renders what wso2 product update would do without doing it.
+// reportUpdatePlan renders what choreo product update would do without doing it.
 //
 // It reads Installer.Check rather than a second planner of its own: Check
 // already computes, in one index request, exactly the []Status Update acts
@@ -969,7 +1003,7 @@ func dryRunUpdateLine(status install.Status) string {
 	switch {
 	case status.Pinned:
 		return fmt.Sprintf("%s is pinned to v%s and would not be updated. "+
-			"Run wso2 product install %s to clear the pin.",
+			"Run choreo product install %s to clear the pin.",
 			status.Namespace, status.PinnedVersion, status.Namespace)
 	case status.Available == "":
 		return fmt.Sprintf("The catalog publishes no version of %s on the %s channel, "+
@@ -993,7 +1027,7 @@ func updateLine(outcome install.Outcome) (string, error) {
 		// otherwise find it: a plain install clearing a pin is a side effect
 		// of the install path, not a command of its own (F7).
 		return fmt.Sprintf("%s is pinned to v%s and was not updated. "+
-			"Run wso2 product install %s to clear the pin.",
+			"Run choreo product install %s to clear the pin.",
 			outcome.Namespace, outcome.From, outcome.Namespace), nil
 	case install.ActionFailed:
 		return fmt.Sprintf("%s could not be updated. v%s is still active.",
@@ -1007,7 +1041,7 @@ func updateLine(outcome install.Outcome) (string, error) {
 	}
 }
 
-// updateOptions is wso2 product update's parsed arguments.
+// updateOptions is choreo product update's parsed arguments.
 type updateOptions struct {
 	namespaces []string
 	yes        bool
@@ -1025,8 +1059,8 @@ func asProblem(err error) problem.Problem {
 	return problem.New(problem.CategoryModuleProcess, "modules.update_failed", err.Error())
 }
 
-// moduleAliasCommand keeps wso2 module working, as the deprecated spelling of
-// wso2 product.
+// moduleAliasCommand keeps choreo module working, as the deprecated spelling of
+// choreo product.
 //
 // It is a whole command rather than a Cobra alias because Cobra's aliases are
 // matched on a subcommand, not on a root family, and because the deprecation
@@ -1042,17 +1076,57 @@ func asProblem(err error) problem.Problem {
 func (s Shell) moduleAliasCommand() *cobra.Command {
 	command := s.productCommand()
 	command.Use = "module <subcommand>"
-	command.Short = "Deprecated spelling of wso2 product."
+	command.Short = "Deprecated spelling of choreo product."
 	command.Hidden = true
 	// PersistentPreRunE and not PersistentPreRun, and it calls the root's hook
 	// rather than replacing it: Cobra runs only the closest hook in the chain,
 	// so a hook declared here silently disables the shell-flag handling the
 	// root declares — --output, --context and --verbose would all stop working
-	// under the alias while continuing to work under wso2 product.
+	// under the alias while continuing to work under choreo product.
 	command.PersistentPreRunE = func(command *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(s.Streams.Err,
-			"wso2 module is the deprecated spelling of wso2 product; run wso2 product instead.")
+			"choreo module is the deprecated spelling of choreo product; run choreo product instead.")
 		return s.applyShellFlags(command, args)
 	}
 	return command
+}
+
+// productListReport is choreo product list as JSON.
+type productListReport struct {
+	Products []productListEntry `json:"products"`
+	// CatalogReachable is false when the catalog could not be read, so only
+	// the installed products are listed and their state is unknown.
+	CatalogReachable bool `json:"catalogReachable"`
+}
+
+type productListEntry struct {
+	Product   string `json:"product"`
+	Installed string `json:"installed"`
+	Channel   string `json:"channel"`
+	Available string `json:"available"`
+	Pinned    string `json:"pinned,omitempty"`
+	State     string `json:"state"`
+}
+
+// productListing reports the same statuses the table does, with versions
+// bare rather than prefixed, and the state the update column words.
+func productListing(statuses []install.Status, reachable bool) productListReport {
+	report := productListReport{Products: []productListEntry{}, CatalogReachable: reachable}
+	for _, status := range statuses {
+		entry := productListEntry{Product: status.Namespace, Installed: status.Installed,
+			Channel: status.PolicyChannel, Available: status.Available, Pinned: status.PinnedVersion}
+		if entry.Channel == "" && !status.Pinned {
+			entry.Channel = status.Channel
+		}
+		switch {
+		case !reachable && status.Pinned:
+			entry.State = "pinned"
+		case !reachable:
+			entry.State = "unknown"
+		default:
+			entry.State = stateOf(status).word()
+		}
+		report.Products = append(report.Products, entry)
+	}
+	return report
 }

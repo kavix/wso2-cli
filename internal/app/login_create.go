@@ -23,6 +23,7 @@ import (
 
 	"github.com/wso2/wso2-cli/internal/auth/oauthflow"
 	"github.com/wso2/wso2-cli/internal/contexts"
+	"github.com/wso2/wso2-cli/internal/output"
 	"github.com/wso2/wso2-cli/internal/wizard"
 	"github.com/wso2/wso2-cli/sdk/problem"
 )
@@ -72,8 +73,11 @@ func (s Shell) loginCreating(flags loginFlags) error {
 	// costs the user a refusal instead of a browser round trip they then find
 	// out was pointless. The write repeats the check against the document it
 	// actually holds the lock on, which is the answer that decides anything.
-	selected, err := planLogin(document, name, flags.issuer, clientID)
+	selected, err := planLoginFor(document, name, flags, clientID)
 	if err != nil {
+		return err
+	}
+	if err := s.checkDeviceFlag(flags, selected.Context); err != nil {
 		return err
 	}
 	// Asked for the same reason, and with more at stake: a document this shell
@@ -101,7 +105,7 @@ func (s Shell) loginCreating(flags loginFlags) error {
 
 	written := loginWrite{Context: name, Assigned: assigned}
 	err = contexts.Update(root, func(document contexts.Document) (contexts.Document, error) {
-		planned, err := planLogin(document, name, flags.issuer, clientID)
+		planned, err := planLoginFor(document, name, flags, clientID)
 		if err != nil {
 			return document, err
 		}
@@ -112,7 +116,7 @@ func (s Shell) loginCreating(flags loginFlags) error {
 		if planned.Context.CredentialRef != selected.Context.CredentialRef {
 			return document, problem.New(problem.CategoryUsage, "contexts.document_busy",
 				"the context document changed during the login").
-				WithRecovery("Run the same wso2 login again.")
+				WithRecovery("Run the same choreo login again.")
 		}
 		// A fresh machine yields the zero document, whose schema version is
 		// zero rather than the one the shell writes.
@@ -138,7 +142,14 @@ func (s Shell) loginCreating(flags loginFlags) error {
 	if err := s.reportLogin(selected, result); err != nil {
 		return err
 	}
-	return s.reportLoginWrite(written, selected.Identity)
+	if err := s.reportLoginWrite(written, selected.Identity); err != nil {
+		return err
+	}
+	if len(selected.Identity.Products) == 0 {
+		// reportLoginWrite has just named the command that records one.
+		return nil
+	}
+	return output.NextStep(s.Streams.Out, s.loginNext(selected, result))
 }
 
 // explainUnboundLogin words the way out of a creating login an issuer refused
@@ -158,12 +169,12 @@ func (s Shell) explainUnboundLogin(err error, identity contexts.Account, issuer,
 	if providers := s.loginProviderNamespaces(); len(providers) > 0 {
 		provider = providers[0]
 	}
-	create := fmt.Sprintf("wso2 context create %s --login-product %s --url %s --use", name, provider, issuer)
+	create := fmt.Sprintf("choreo context create %s --login-product %s --url %s --use", name, provider, issuer)
 	return problem.New(problem.CategoryAuthPolicy, "auth.product_not_configured",
 		"the identity provider binds every login to a resource server (invalid_target), and a login "+
 			"that creates a context records no product whose resource server it could name").
 		WithRecovery(fmt.Sprintf("Create the context through the login provider's own product instead: %s, "+
-			"then run wso2 login.", create))
+			"then run choreo login.", create))
 }
 
 // loginWrite is what a creating login changed in the context document.
@@ -254,6 +265,19 @@ func refuseNonIssuerURL(issuer string) error {
 	return nil
 }
 
+// planLoginFor is planLogin for this login's flags: a context it creates signs
+// in by device code when --device asks for one.
+func planLoginFor(document contexts.Document, name string, flags loginFlags,
+	clientID string) (contexts.Selection, error) {
+	selected, err := planLogin(document, name, flags.issuer, clientID)
+	if err != nil || !flags.device || declaresContext(document, name) {
+		return selected, err
+	}
+	selected.Context.Login.Kind = contexts.KindOAuthDevice
+	selected.Identity = selected.Context.Account()
+	return selected, nil
+}
+
 // planLogin resolves what this login authenticates as, and refuses a name that
 // is already something else.
 //
@@ -293,7 +317,7 @@ func planLogin(document contexts.Document, name, issuer, clientID string) (conte
 		}
 		// The declared context rather than the one built above: it carries the
 		// products whose permissions the login has to ask for, and what it
-		// says stands — a login must not undo an organization wso2 org use
+		// says stands — a login must not undo an organization choreo org use
 		// recorded.
 		context = declared
 	}
@@ -304,7 +328,7 @@ func planLogin(document contexts.Document, name, issuer, clientID string) (conte
 // it. The message names both values because a user who typed one of them is
 // looking at half the answer.
 func identityDiffers(name, field, declared, asked string) problem.Problem {
-	return problem.New(problem.CategoryUsage, "contexts.context_exists",
+	return problem.New(problem.CategoryConflict, "contexts.context_exists",
 		fmt.Sprintf("the context %q already logs in against the %s %q, not %q",
 			name, field, declared, asked)).
 		WithRecovery("Log in under another name with --context <name>. " +
@@ -322,7 +346,7 @@ func (s Shell) resolveClientID(flags loginFlags) (string, error) {
 		return flags.clientID, nil
 	}
 	// mayPrompt (prompt.go) is the shared answer to "may this ask standard
-	// input a question": the flag, WSO2_NO_INPUT, then whether standard input
+	// input a question": the flag, CHOREO_NO_INPUT, then whether standard input
 	// is a terminal, in that order, naming which one refused.
 	if may, reason := s.mayPrompt(flags.noInput); !may {
 		return "", missingClientID(reason)
@@ -348,7 +372,7 @@ func (s Shell) resolveClientID(flags loginFlags) (string, error) {
 // interactively.
 func missingClientID(because string) problem.Problem {
 	return problem.New(problem.CategoryUsage, "shell.missing_required_flag",
-		"wso2 login needs the client ID of a registered OAuth application, and "+because).
+		"choreo login needs the client ID of a registered OAuth application, and "+because).
 		WithRecovery("Pass --client-id <id>. A self-hosted deployment has no WSO2-published " +
 			"client, so the operator registers an application and supplies its ID.")
 }
@@ -390,7 +414,7 @@ func (s Shell) reportLoginWrite(written loginWrite, identity contexts.Account) e
 	}
 	_, err := fmt.Fprintf(s.Streams.Out,
 		"\nNo products are configured for this context. %s, so record each product's URL:\n\n"+
-			"  wso2 context product add <product> --url <url> --context %s\n",
+			"  choreo context product add <product> --url <url> --context %s\n",
 		why, written.Context)
 	return err
 }

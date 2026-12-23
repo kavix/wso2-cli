@@ -22,14 +22,18 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/wso2/wso2-cli/internal/catalog"
 	"github.com/wso2/wso2-cli/internal/contexts"
@@ -38,6 +42,8 @@ import (
 	"github.com/wso2/wso2-cli/internal/output"
 	"github.com/wso2/wso2-cli/internal/parsetree"
 	"github.com/wso2/wso2-cli/internal/preferences"
+	"github.com/wso2/wso2-cli/internal/rpc"
+	"github.com/wso2/wso2-cli/internal/runlog"
 	"github.com/wso2/wso2-cli/internal/state"
 	"github.com/wso2/wso2-cli/internal/version"
 	"github.com/wso2/wso2-cli/sdk/problem"
@@ -50,10 +56,14 @@ type Shell struct {
 	// StateRoot is the shell-owned state root. When empty, it is resolved
 	// from the environment or the user home directory.
 	StateRoot string
+	// RunLog records every run in the state root's log file (internal/runlog).
+	// cmd/choreo/main.go turns it on; a Shell built in a test leaves it off
+	// unless the test is about the log.
+	RunLog bool
 	// Streams are the user-facing output destinations.
 	Streams output.Streams
 	// Name is the name the shell was invoked as, which every command the
-	// shell suggests is phrased with. cmd/wso2/main.go sets it from the
+	// shell suggests is phrased with. cmd/choreo/main.go sets it from the
 	// process arguments; empty means output.CommandName.
 	Name string
 	// OpenBrowser overrides how an interactive login opens the authorization
@@ -65,7 +75,7 @@ type Shell struct {
 	// Reader is where an interactive prompt reads its answer from. It is the
 	// reader #86 named and login_create.go's resolveClientID pre-committed to:
 	// the shell has streams for what it writes (Streams) and, until this
-	// field, none for what it reads. cmd/wso2/main.go sets it to os.Stdin; a
+	// field, none for what it reads. cmd/choreo/main.go sets it to os.Stdin; a
 	// Shell built directly in a test leaves it nil, which reader() treats the
 	// same as os.Stdin, and a test that wants to answer a prompt without a
 	// real terminal to hand it sets this to something else entirely — see
@@ -84,6 +94,17 @@ type Shell struct {
 	// (catalog.ReleasedIndex); a test sets it to stand in for what a release knew.
 	ReleasedIndex *catalog.Index
 
+	// PlatformURL overrides where Choreo Cloud's platform service answers. It is
+	// empty in production, where the context's environment gives it; a test
+	// points it at a local server.
+	PlatformURL string
+
+	// IntegrationURL overrides where Choreo Cloud's Integration service
+	// answers for the shell's own calls to it (choreo github connect). It is
+	// empty in production, where the context's environment gives it; a test
+	// points it at a local server.
+	IntegrationURL string
+
 	// log is this invocation's diagnostic log. It is a pointer because the
 	// flag that turns it on is parsed after the command tree that the call
 	// sites hang off has been built, and because every Shell method takes its
@@ -92,6 +113,44 @@ type Shell struct {
 	// sees, and it is safe to use while nil, which is what a Shell built
 	// directly in a test is.
 	log *output.Logger
+
+	// invocation holds what applyShellFlags read from flags every command
+	// shares, for the closures the command tree captured before parsing. It
+	// is a pointer for the reason log is, and nil in a Shell built directly.
+	invocation *invocationState
+}
+
+// invocationState is what one invocation's shared flags asked for.
+type invocationState struct {
+	// noInput is --no-input written anywhere a shell command parses it,
+	// including before the command name.
+	noInput bool
+	// runID ties this run's records in the run log together.
+	runID string
+	// runLogErr is why this run's log could not be opened. The run itself
+	// stays silent about it; choreo doctor reports it.
+	runLogErr error
+	// runLog is this run's open log, which remembers a write that failed
+	// after it opened.
+	runLog *runlog.File
+	// commandPath is the command this run resolved to, in declared words
+	// only: "choreo context use", "choreo apim api list". An argument never
+	// becomes part of it, because the run log keeps it on every run.
+	commandPath string
+	// verbose is --verbose written where a shell command parsed it, nil when
+	// it was not written, so a product namespace can tell an explicit
+	// --verbose=false from silence and let only silence defer to CHOREO_DEBUG.
+	verbose *bool
+}
+
+// logUnderlyingCause writes what a refusal wraps beyond its rendered problem,
+// such as the secure-store backend's own error, which the refusal leaves out.
+func (s Shell) logUnderlyingCause(err error) {
+	var typed problem.Problem
+	if err == nil || !errors.As(err, &typed) || err.Error() == typed.Error() {
+		return
+	}
+	s.log.Debug("the refusal wraps an underlying error", "error", err.Error())
 }
 
 // CommandNames reports the shell's own command names, sorted.
@@ -114,26 +173,137 @@ func CommandNames() []string {
 
 // Run executes one invocation and returns the process exit code.
 func (s Shell) Run(args []string) exit.Code {
+	started := time.Now()
+	// Created before the command tree so that every closure the tree captures
+	// shares this log, and turned on later by --verbose or CHOREO_DEBUG. Until
+	// then it writes nothing to stderr, which is what an invocation without
+	// either must produce.
+	s.log = output.NewLogger()
+	s.invocation = &invocationState{commandPath: recordedCommand()}
+	defer s.openRunLog(args)()
+	s.log.Record(runlog.StartedMessage,
+		"shell_version", version.Shell(),
+		"platform", version.Platform())
+	status, code := s.run(args)
+	ended := []any{
+		runlog.KeyCommand, s.invocation.commandPath,
+		runlog.KeyExitCode, int(status),
+	}
+	if code != "" {
+		ended = append(ended, runlog.KeyProblem, code)
+	}
+	s.log.Record(runlog.EndedMessage, append(ended, "duration_ms", time.Since(started).Milliseconds())...)
+	return status
+}
+
+// openRunLog attaches the state root's run log, and returns what closes it.
+//
+// A log that cannot be opened never fails the command it would have
+// described; the reason is written once diagnostics are on. A completion
+// request is never recorded, because it runs on every Tab.
+func (s Shell) openRunLog(args []string) func() {
+	if !s.RunLog || len(args) > 0 && isCompletionRequest(args[0]) {
+		return func() {}
+	}
+	root, err := s.stateRoot()
+	if err != nil {
+		return func() {}
+	}
+	runID, err := rpc.NewInvocationID()
+	if err != nil {
+		s.log.FileUnavailable(err)
+		return func() {}
+	}
+	file, err := runlog.Open(root)
+	if err != nil {
+		s.invocation.runLogErr = err
+		s.log.FileUnavailable(err)
+		return func() {}
+	}
+	s.invocation.runID = runID
+	s.invocation.runLog = file
+	s.log.AttachFile(file, runlog.KeyInvocation, runID, "pid", os.Getpid())
+	return func() { _ = file.Close() }
+}
+
+// run executes one invocation and reports its exit code and, when it failed,
+// the problem's code.
+func (s Shell) run(args []string) (exit.Code, string) {
 	s.Streams.Out = output.Named(s.Streams.Out, s.Name)
 	s.Streams.Err = output.Named(s.Streams.Err, s.Name)
+	// Under --output json, standard output is one JSON document whatever the
+	// command printed, so a command that has only prose is still parseable
+	// (ADR 0023). What it prints is held until it returns.
+	stdout := s.Streams.Out
+	var printed bytes.Buffer
+	asJSON := s.requestedMode(args) == output.ModeJSON
+	if asJSON {
+		s.Streams.Out = output.Named(&printed, output.NameOf(stdout))
+	}
 	err := s.dispatch(args)
+	written := false
+	if asJSON && err == nil {
+		// A completion script is sourced as printed, and choreo config unset
+		// output answers in the table mode it leaves in force.
+		if printsCompletionScript(args) || s.requestedMode(args) != output.ModeJSON {
+			_, err = stdout.Write(printed.Bytes())
+		} else {
+			err = output.Document(stdout, printed.Bytes())
+		}
+		written = true
+	}
 	if err == nil {
-		return exit.OK
+		return exit.OK, ""
 	}
 
 	var typed problem.Problem
 	if !errors.As(err, &typed) {
 		typed = problem.New(problem.CategoryModuleProcess, "shell.unexpected_failure", err.Error())
 	}
+	// The prose stays on standard error under --output json too: a person
+	// reads a CI log there, and a script that already did keeps working.
 	output.Problem(s.Streams.Err, typed)
-	return exit.ForProblem(typed)
+	status := exit.ForProblem(typed)
+	if asJSON && !written {
+		_ = output.FailureDocument(stdout, printed.Bytes(), typed, int(status))
+	}
+	return status, typed.Code
 }
 
-func (s Shell) dispatch(args []string) error {
-	// Created before the command tree so that every closure the tree captures
-	// shares this log, and turned on later by --verbose. Until then it writes
-	// nothing, which is what an invocation without the flag must produce.
-	s.log = output.NewLogger()
+// requestedMode reads the rendering a command line asks for before anything
+// parses it: --output wherever the shell would read it, before a bare "--",
+// or else the "output" preference. A completion request is never JSON.
+func (s Shell) requestedMode(args []string) output.Mode {
+	if len(args) > 0 && isCompletionRequest(args[0]) {
+		return output.ModeTable
+	}
+	if separator := slices.Index(args, "--"); separator >= 0 {
+		args = args[:separator]
+	}
+	if mode, found := argumentOutputMode(args); found {
+		return mode
+	}
+	return s.preferredMode()
+}
+
+// printsCompletionScript reports whether a command line is choreo completion
+// <shell>, read past any leading flags.
+func printsCompletionScript(args []string) bool {
+	var words []string
+	for index := 0; index < len(args); index++ {
+		switch argument := args[index]; {
+		case argument == "-o" || argument == "--"+outputFlag || argument == "--"+contextFlag:
+			index++
+		case !strings.HasPrefix(argument, "-"):
+			words = append(words, argument)
+		}
+	}
+	return len(words) >= 2 && words[0] == "completion" &&
+		slices.Contains([]string{"bash", "fish", "powershell", "zsh"}, words[1])
+}
+
+func (s Shell) dispatch(args []string) (err error) {
+	defer func() { s.logUnderlyingCause(err) }()
 
 	// Trust is widened before anything reaches the network, because the first
 	// request a login makes is the discovery fetch and a self-signed deployment
@@ -149,13 +319,13 @@ func (s Shell) dispatch(args []string) error {
 	// Fix round 1, F1: dispatchNamespace never enters the Cobra command tree,
 	// so applyShellFlags's diagnostic never ran for it — and that path is the
 	// ordinary case for a product command, not an edge, so R9's "never
-	// silent" promise was broken for every wso2 <namespace> invocation whose
+	// silent" promise was broken for every choreo <namespace> invocation whose
 	// preferences document could not be read. Every one of Cobra's own
 	// commands still runs PersistentPreRunE and would have been covered
 	// either way, whether or not it happened to disable flag parsing — #89
 	// removed the last two that did (module, logout); this is structural
 	// rather than depending on which path a command happens to take, and it
-	// also now covers the bare `wso2` and `--version` cases below, which
+	// also now covers the bare `choreo` and `--version` cases below, which
 	// applyShellFlags never reached either.
 	// A completion request runs on every Tab, so it writes nothing to stderr and
 	// changes nothing on disk. It is answered from the command tree and the
@@ -178,7 +348,10 @@ func (s Shell) dispatch(args []string) error {
 	if name == "--version" {
 		// --version answers before Cobra parses anything, so no other shell
 		// flag has been read and there is nothing to log about.
-		return s.version(nil)
+		if err := refuseUnknownOutputMode(args); err != nil {
+			return err
+		}
+		return s.version(nil, s.requestedMode(args))
 	}
 	// A shell-owned command, or any leading flag, is Cobra's to route. Anything
 	// else is a product namespace, and its arguments must reach the module
@@ -190,11 +363,28 @@ func (s Shell) dispatch(args []string) error {
 		root.SetArgs(args)
 		// Execute runs the command bodies too, so its error is returned as it
 		// is. A flag-parsing failure has already been turned into a usage
-		// problem by the flag-error hook; anything else is classified by Run.
-		return root.Execute()
+		// problem by the flag-error hook, except one in a parent's flags:
+		// Cobra parses those while it finds the command, before any hook.
+		// Anything else is classified by Run.
+		err := root.Execute()
+		if parentFlagFailure(err) {
+			return flagProblem(root, err)
+		}
+		return err
 	}
 
 	return s.dispatchNamespace(root, name, args[1:])
+}
+
+func parentFlagFailure(err error) bool {
+	var (
+		notExist  *pflag.NotExistError
+		required  *pflag.ValueRequiredError
+		invalid   *pflag.InvalidValueError
+		malformed *pflag.InvalidSyntaxError
+	)
+	return errors.As(err, &notExist) || errors.As(err, &required) ||
+		errors.As(err, &invalid) || errors.As(err, &malformed)
 }
 
 // isShellCommand reports whether a name is a command the shell owns. A built-in
@@ -222,12 +412,12 @@ func (s Shell) dispatchNamespace(root *cobra.Command, namespace string, args []s
 	// its command tree the shell cannot tell a flag it should pass on from one
 	// the module owns, and a module that does not know the flag would refuse
 	// the whole command. See forwardToNamespace.
-	args, verbose, err := takeVerbose(args)
+	args, verbose, err := s.productVerbose(args)
 	if err != nil {
 		return err
 	}
 	// --no-input is taken the same way and for the same reason.
-	args, noInput, err := takeNoInput(args)
+	args, noInput, err := s.productNoInput(args)
 	if err != nil {
 		return err
 	}
@@ -257,6 +447,7 @@ func (s Shell) dispatchNamespace(root *cobra.Command, namespace string, args []s
 		}
 		return s.unknownNamespace(root, namespace, namespaces)
 	}
+	s.invocation.commandPath = recordedCommand(namespace)
 
 	identity, err := s.identity()
 	if err != nil {
@@ -291,7 +482,7 @@ func (s Shell) identity() (modules.ShellIdentity, error) {
 	shellVersion, err := version.ShellSemver()
 	if err != nil {
 		return modules.ShellIdentity{}, problem.New(problem.CategoryUsage, "shell.version_malformed", err.Error()).
-			WithRecovery("Reinstall the WSO2 CLI from an official release.")
+			WithRecovery("Reinstall the Choreo CLI from an official release.")
 	}
 	return modules.ShellIdentity{
 		Version:          shellVersion,
@@ -332,7 +523,7 @@ func (s Shell) help(root *cobra.Command) error {
 // module answers to. Dispatch and the help command refuse with it alike, so a
 // typo costs the same message whichever way it was asked about.
 func (s Shell) unknownNamespace(root *cobra.Command, namespace string, namespaces []string) error {
-	recovery := "Run wso2 help to see the shell commands, or wso2 version to see the installed products."
+	recovery := "Run choreo help to see the shell commands, or choreo version to see the installed products."
 	if suggestion := suggestionFor(root, namespace, s.installedProducts(namespaces)); suggestion != "" {
 		recovery = suggestion + " " + recovery
 	}
@@ -364,7 +555,7 @@ func (s Shell) installedProducts(namespaces []string) []installedProduct {
 	return products
 }
 
-// helpTopic answers wso2 help and wso2 help <topic>, where a topic is a shell
+// helpTopic answers choreo help and choreo help <topic>, where a topic is a shell
 // command or an installed product namespace.
 //
 // Cobra's own help command answered any topic it did not recognise with the
@@ -373,26 +564,46 @@ func (s Shell) installedProducts(namespaces []string) []installedProduct {
 // question meant nothing, and told a script that a typo had worked. A shell
 // command still renders its own page. An installed namespace renders the
 // module's declared help, the same page invoking it with --help shows, and the
-// words after it walk the declaration so wso2 help <namespace> <subcommand>
+// words after it walk the declaration so choreo help <namespace> <subcommand>
 // answers too. Anything else is refused exactly as dispatch refuses it.
-func (s Shell) helpTopic(root *cobra.Command, args []string) error {
+//
+// With --output json the same topic is rendered as one JSON document from the
+// same trees, with nothing launched: the whole tree for a bare choreo help, a
+// shell command's subtree, or a product's declared tree beneath the command
+// named.
+func (s Shell) helpTopic(help *cobra.Command, args []string) error {
+	root := help.Root()
+	mode, err := s.shellOutputMode(help)
+	if err != nil {
+		return err
+	}
+	asJSON := mode == output.ModeJSON
 	if len(args) == 0 {
+		if asJSON {
+			return s.renderHelpJSON(s.shellHelpDocument(root))
+		}
 		return s.help(root)
 	}
 	if isShellCommand(root, args[0]) {
 		target, rest, err := root.Find(args)
 		if err != nil || target == nil {
+			if asJSON {
+				return s.renderHelpJSON(s.shellHelpDocument(root))
+			}
 			return s.help(root)
 		}
 		// Find stops at the deepest command and hands back what it could not
 		// place. A word left over names no command, and rendering the parent's
 		// page for it would tell a script the typo worked — the same silent
-		// success wso2 help <typo> itself used to report (review on #161).
+		// success choreo help <typo> itself used to report (review on #161).
 		if len(rest) > 0 {
 			resolved := strings.Join(args[:len(args)-len(rest)], " ")
 			return problem.New(problem.CategoryUsage, "shell.unknown_command",
-				fmt.Sprintf("%q is not a wso2 %s subcommand", rest[0], resolved)).
-				WithRecovery(fmt.Sprintf("Run wso2 help %s to see what it accepts.", resolved))
+				fmt.Sprintf("%q is not a choreo %s subcommand", rest[0], resolved)).
+				WithRecovery(fmt.Sprintf("Run choreo help %s to see what it accepts.", resolved))
+		}
+		if asJSON {
+			return s.renderHelpJSON(s.shellCommandHelpDocument(target))
 		}
 		return target.Help()
 	}
@@ -422,12 +633,16 @@ func (s Shell) helpTopic(root *cobra.Command, args []string) error {
 	}
 	routed := declared.Route(args[1:])
 	// The same refusal parseProductArgs makes for the same words: a plain word
-	// the namespace does not serve is reported, not shrugged into the page for
-	// the whole namespace.
-	if routed.Unrouted != "" && len(routed.Command.Path) == 0 && declared.RootHasChildren() {
-		return unknownProductCommand(namespace, routed.Unrouted, declared)
+	// the namespace or a group does not serve is reported, not shrugged into
+	// the page for the command above it.
+	if namesNoCommand(declared, routed) {
+		return unknownProductCommand(namespace, routed, declared)
 	}
-	return s.renderProductHelp(namespace, declared, routed.Command)
+	if asJSON {
+		return s.renderHelpJSON(s.productHelpDocument(namespace, declared, routed.Command,
+			resolved.Receipt.Capabilities.Product))
+	}
+	return s.renderProductHelp(namespace, declared, routed.Command, resolved.Receipt.Capabilities.Product)
 }
 
 // upgradeContexts rewrites a context document an earlier shell wrote in the
@@ -457,4 +672,10 @@ func (s Shell) upgradeContexts(root string) {
 	for _, note := range notes {
 		_, _ = fmt.Fprintln(s.Streams.Err, note)
 	}
+}
+
+// recordedCommand is a command as the run log names it: in declared words,
+// under the shell's source name whatever the binary was invoked as.
+func recordedCommand(words ...string) string {
+	return strings.Join(append([]string{output.SourceName}, words...), " ")
 }

@@ -1,10 +1,10 @@
 module github.com/wso2/wso2-cli/modules/example
 
-go 1.25.13
+go 1.26.12
 
 require (
 	github.com/spf13/cobra v1.10.2
-	github.com/wso2/wso2-cli/sdk v0.3.0
+	github.com/wso2/wso2-cli/sdk v0.6.0
 )
 
 require (

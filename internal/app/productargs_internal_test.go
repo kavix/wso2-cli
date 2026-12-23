@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wso2/wso2-cli/internal/modules"
 	"github.com/wso2/wso2-cli/internal/output"
@@ -59,7 +60,7 @@ func referenceTree() parsetree.Tree {
 // is refused.
 func parse(t *testing.T, tree parsetree.Tree, args ...string) productLine {
 	t.Helper()
-	line, err := parseProductArgs("reference", tree, args)
+	line, err := parseProductArgs("reference", tree, args, output.ModeTable)
 	if err != nil {
 		t.Fatalf("parsing %q: %v", args, err)
 	}
@@ -69,7 +70,7 @@ func parse(t *testing.T, tree parsetree.Tree, args ...string) productLine {
 // refusal reads a product line expecting a typed refusal.
 func refusal(t *testing.T, tree parsetree.Tree, args ...string) problem.Problem {
 	t.Helper()
-	_, err := parseProductArgs("reference", tree, args)
+	_, err := parseProductArgs("reference", tree, args, output.ModeTable)
 	var reported problem.Problem
 	if !errors.As(err, &reported) {
 		t.Fatalf("parsing %q returned %v, want a typed problem", args, err)
@@ -138,7 +139,7 @@ func TestAFlagTheCommandDoesNotDeclareIsNamed(t *testing.T) {
 	if !strings.Contains(reported.Message, "--sinces") {
 		t.Errorf("the refusal does not name the flag: %q", reported.Message)
 	}
-	if !strings.Contains(reported.Recovery, "wso2 reference status --help") {
+	if !strings.Contains(reported.Recovery, "choreo reference status --help") {
 		t.Errorf("the recovery is %q", reported.Recovery)
 	}
 }
@@ -152,8 +153,66 @@ func TestAMistypedProductCommandIsNamedAndASuggestionOffered(t *testing.T) {
 	if reported.Code != "shell.unknown_product_command" {
 		t.Errorf("the refusal is coded %q", reported.Code)
 	}
-	if reported.Recovery != "Did you mean wso2 reference status?" {
+	if reported.Recovery != "Did you mean choreo reference status?" {
 		t.Errorf("the recovery is %q", reported.Recovery)
+	}
+}
+
+// groupedTree is a module whose root groups a command that itself only groups
+// others: "api" runs nothing and has "list" beneath it, the shape every product
+// module's resource groups take.
+func groupedTree() parsetree.Tree {
+	return declaring(
+		commandtree.Command{Path: nil},
+		commandtree.Command{Path: []string{"api"}, Short: "Read and design APIs."},
+		commandtree.Command{Path: []string{"api", "list"}, Runnable: true},
+		commandtree.Command{Path: []string{"api", "create"}, Runnable: true},
+	)
+}
+
+// TestAMistypedActionUnderAGroupIsNamedAndASuggestionOffered proves the refusal
+// the namespace root makes reaches a group below it. A group that runs nothing
+// has only its children to offer, so a word that names none of them is a
+// mistake to report, not an argument to shrug into the group's help page.
+func TestAMistypedActionUnderAGroupIsNamedAndASuggestionOffered(t *testing.T) {
+	reported := refusal(t, groupedTree(), "api", "lst")
+
+	if reported.Code != "shell.unknown_product_command" {
+		t.Errorf("the refusal is coded %q", reported.Code)
+	}
+	if !strings.Contains(reported.Message, `"lst"`) || !strings.Contains(reported.Message, "choreo reference api") {
+		t.Errorf("the refusal does not name the word under its group: %q", reported.Message)
+	}
+	if reported.Recovery != "Did you mean choreo reference api list?" {
+		t.Errorf("the recovery is %q", reported.Recovery)
+	}
+}
+
+// TestAnUnknownActionUnderAGroupPointsAtTheGroupsHelp pins the recovery when
+// nothing declared is near enough to suggest: the reader is sent to the page
+// for the group they were in, not to the namespace's.
+func TestAnUnknownActionUnderAGroupPointsAtTheGroupsHelp(t *testing.T) {
+	reported := refusal(t, groupedTree(), "api", "frobnicate")
+
+	if reported.Code != "shell.unknown_product_command" {
+		t.Errorf("the refusal is coded %q", reported.Code)
+	}
+	if !strings.Contains(reported.Recovery, "choreo reference api --help") {
+		t.Errorf("the recovery is %q", reported.Recovery)
+	}
+}
+
+// TestABareGroupStillParsesAsItself pins the other half: with no word after it,
+// a group is the command the line names, so the shell goes on to answer with
+// its actions rather than refusing an absence.
+func TestABareGroupStillParsesAsItself(t *testing.T) {
+	line := parse(t, groupedTree(), "api")
+
+	if strings.Join(line.command, " ") != "api" {
+		t.Errorf("the command is %q", line.command)
+	}
+	if len(line.arguments) != 0 {
+		t.Errorf("the arguments are %q", line.arguments)
 	}
 }
 
@@ -166,6 +225,9 @@ func TestAMistypedProductCommandIsNamedAndASuggestionOffered(t *testing.T) {
 // namespace root and stays out of the way under "apps", because refusing there
 // would refuse a line the module itself would have accepted — the same class of
 // disagreement, pointing the other way, that declaring a tree exists to end.
+// The one place the shell departs from Cobra is a group that runs nothing,
+// which TestAMistypedActionUnderAGroupIsNamedAndASuggestionOffered covers:
+// "apps" runs, so a word under it is its own.
 func TestAWordUnderAGroupIsThatGroupsArgument(t *testing.T) {
 	line := parse(t, referenceTree(), "apps", "myapp")
 
@@ -458,7 +520,7 @@ func TestTheNoInputFlagIsTakenOffAProductLineWhereverItIsWritten(t *testing.T) {
 // TestTheSeparatorHandsEverythingAfterItToTheModule. --verbose and --no-input
 // are taken earlier, by a scan that has no declaration to read against, and a
 // scan that walked past the separator made the two halves of one contract
-// disagree — "wso2 apim gateway invoke /x -- --no-input" handed the module a
+// disagree — "choreo apim gateway invoke /x -- --no-input" handed the module a
 // bare "--" with the argument gone, and switched the shell non-interactive on
 // the strength of a word that was never addressed to it.
 //
@@ -466,7 +528,10 @@ func TestTheNoInputFlagIsTakenOffAProductLineWhereverItIsWritten(t *testing.T) {
 // for the same reason: it is not a flag, it is an argument that looks like one.
 func TestTheSeparatorEndsTheShellsClaimOnItsOwnBooleans(t *testing.T) {
 	takes := map[string]func([]string) ([]string, bool, error){
-		"--verbose":  takeVerbose,
+		"--verbose": func(args []string) ([]string, bool, error) {
+			remaining, asked, _, err := takeBoolFlag(args, verboseFlag)
+			return remaining, asked, err
+		},
 		"--no-input": takeNoInput,
 	}
 
@@ -500,5 +565,51 @@ func TestTheSeparatorEndsTheShellsClaimOnItsOwnBooleans(t *testing.T) {
 				t.Errorf("the module receives %q", joined)
 			}
 		})
+	}
+}
+
+func TestTheLastNoInputOnAProductLineWins(t *testing.T) {
+	for _, testCase := range []struct {
+		leading bool
+		args    []string
+		want    bool
+	}{
+		{true, []string{"status", "--no-input=false"}, false},
+		{true, []string{"status"}, true},
+		{false, []string{"status", "--no-input"}, true},
+		{false, []string{"status"}, false},
+	} {
+		shell := Shell{invocation: &invocationState{noInput: testCase.leading}}
+		_, asked, err := shell.productNoInput(testCase.args)
+		if err != nil || asked != testCase.want || shell.invocation.asksNoInput() != testCase.want {
+			t.Errorf("leading %v, %q: asked %v, invocation %v, err %v; want %v",
+				testCase.leading, testCase.args, asked, shell.invocation.asksNoInput(), err, testCase.want)
+		}
+	}
+}
+
+// A command's declared timeout reaches the invocation through the receipt:
+// the parsed line carries it, and every other command keeps the default.
+func TestADeclaredTimeoutIsReadFromTheReceiptForTheParsedCommand(t *testing.T) {
+	tree := declaring(
+		commandtree.Command{Runnable: true},
+		commandtree.Command{Path: []string{"build"}},
+		commandtree.Command{Path: []string{"build", "run"}, Runnable: true, TimeoutSeconds: 900},
+		commandtree.Command{Path: []string{"build", "list"}, Runnable: true},
+	)
+
+	waiting, err := parseProductArgs("reference", tree, []string{"build", "run", "order-api"}, output.ModeTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredTimeout(waiting.declared); got != 15*time.Minute {
+		t.Errorf("build run is held to %v, want the 15m it declares", got)
+	}
+	plain, err := parseProductArgs("reference", tree, []string{"build", "list", "order-api"}, output.ModeTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredTimeout(plain.declared); got != 0 {
+		t.Errorf("build list declares %v, want none, which keeps the shell default", got)
 	}
 }

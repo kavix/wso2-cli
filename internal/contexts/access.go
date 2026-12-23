@@ -22,7 +22,7 @@ import (
 )
 
 // The strategies by which a product's access is obtained. They are what
-// wso2 whoami reports and what a session records about itself.
+// choreo whoami reports and what a session records about itself.
 const (
 	// StrategyDirect: the login session itself covers the product.
 	StrategyDirect = "direct"
@@ -46,9 +46,14 @@ const (
 // ProductAccess is how one product under an identity is reached. Everything
 // in it is public configuration; nothing is a credential.
 type ProductAccess struct {
-	Namespace  string
-	Strategy   string
-	Issuer     string
+	Namespace string
+	Strategy  string
+	Issuer    string
+	// IssuerID is the identifier the provider at Issuer names, when the
+	// login declares one that is not Issuer. atLoginIssuer decides it for
+	// every access LoginAccess and Access return: the login's while Issuer is
+	// the login issuer, none at a product grant's own issuer.
+	IssuerID   string
 	ClientID   string
 	Scopes     []string
 	Resource   string
@@ -63,13 +68,28 @@ func ProductSessionRef(credentialRef, namespace string) string {
 	return credentialRef + "." + namespace
 }
 
-// LoginAccess is the authorization wso2 login runs first: the pinned login
+// LoginAccess is the authorization choreo login runs first: the pinned login
 // product, else the first direct product by namespace, else a bare session
 // when the identity records no direct product.
 func (i Account) LoginAccess() ProductAccess {
+	return i.atLoginIssuer(i.loginAccess())
+}
+
+// atLoginIssuer is access with the login's declared issuer identifier when it
+// is reached at the login issuer, and with none otherwise. It is the one place
+// IssuerID is decided, so no strategy can set it wrongly or forget it.
+func (i Account) atLoginIssuer(access ProductAccess) ProductAccess {
+	access.IssuerID = ""
+	if access.Issuer != "" && access.Issuer == i.Auth.Issuer {
+		access.IssuerID = i.Auth.IssuerID
+	}
+	return access
+}
+
+func (i Account) loginAccess() ProductAccess {
 	access := ProductAccess{
-		Strategy: StrategyDirect, Issuer: i.Auth.Issuer, ClientID: i.Auth.ClientID,
-		SessionRef: i.Auth.CredentialRef,
+		Strategy: StrategyDirect, Issuer: i.Auth.Issuer,
+		ClientID: i.Auth.ClientID, SessionRef: i.Auth.CredentialRef,
 	}
 	candidates := slices.Sorted(maps.Keys(i.Products))
 	if pinned, recorded := i.Products[i.LoginProduct]; recorded && pinned.Direct() {
@@ -77,7 +97,9 @@ func (i Account) LoginAccess() ProductAccess {
 	}
 	for _, namespace := range candidates {
 		product := i.Products[namespace]
-		if !product.Direct() {
+		// The platform access is never the login: a context's sign-in is its
+		// products', and the platform's session sits beside them.
+		if !product.Direct() || i.IsPlatform(namespace) {
 			continue
 		}
 		access.Namespace = namespace
@@ -95,6 +117,11 @@ func (i Account) LoginAccess() ProductAccess {
 // The name is a product namespace, or a gateway key (GatewayKey) for the
 // product's gateway record.
 func (i Account) Access(namespace string) (ProductAccess, bool) {
+	access, recorded := i.access(namespace)
+	return i.atLoginIssuer(access), recorded
+}
+
+func (i Account) access(namespace string) (ProductAccess, bool) {
 	if product, found := SplitGatewayKey(namespace); found {
 		return i.gatewayAccess(product)
 	}
@@ -105,7 +132,7 @@ func (i Account) Access(namespace string) (ProductAccess, bool) {
 	if i.Auth.Kind == KindClientCredentials {
 		return i.inlineAccess(namespace, product), true
 	}
-	login := i.LoginAccess()
+	login := i.loginAccess()
 	access := ProductAccess{
 		Namespace: namespace, Issuer: i.Auth.Issuer, ClientID: i.Auth.ClientID,
 		Audience: product.Audience, SessionRef: ProductSessionRef(i.Auth.CredentialRef, namespace),
@@ -116,8 +143,10 @@ func (i Account) Access(namespace string) (ProductAccess, bool) {
 		if i.Auth.Derivation() == DerivationTokenResource {
 			access.Resource = product.Audience
 		}
-		if namespace == login.Namespace ||
-			(slices.Equal(access.Scopes, login.Scopes) && access.Resource == login.Resource) {
+		// The platform keeps a session of its own even when a product asks for
+		// exactly its scopes, so ending it never ends the login session.
+		if !i.IsPlatform(namespace) && (namespace == login.Namespace ||
+			(slices.Equal(access.Scopes, login.Scopes) && access.Resource == login.Resource)) {
 			access.Strategy = StrategyDirect
 			access.SessionRef = login.SessionRef
 		} else {
@@ -184,7 +213,7 @@ func (i Account) gatewayAccess(namespace string) (ProductAccess, bool) {
 		access.SessionRef = ""
 		return access, true
 	}
-	login := i.LoginAccess()
+	login := i.loginAccess()
 	access.SessionRef = ProductSessionRef(i.Auth.CredentialRef, key)
 	access.Strategy = StrategySibling
 	if slices.Equal(access.Scopes, login.Scopes) && access.Resource == login.Resource {
@@ -227,8 +256,8 @@ func (i Account) inlineAccess(namespace string, product Product) ProductAccess {
 
 // Accesses is every authorization the identity needs, the login one first
 // and then one per further session, in namespace order, a product's gateway
-// record right after the product's own. A client-credentials identity lists
-// every record, each inline.
+// record right after the product's own, and a Choreo Cloud context's platform
+// access last. A client-credentials identity lists every record, each inline.
 func (i Account) Accesses() []ProductAccess {
 	if i.Auth.Kind == KindClientCredentials {
 		var all []ProductAccess
@@ -249,6 +278,11 @@ func (i Account) Accesses() []ProductAccess {
 		}
 		if access.SessionRef != all[0].SessionRef {
 			all = append(all, access)
+		}
+	}
+	if _, recorded := i.Products[PlatformKey]; !recorded {
+		if platform, found := i.PlatformAccess(); found {
+			all = append(all, platform)
 		}
 	}
 	return all

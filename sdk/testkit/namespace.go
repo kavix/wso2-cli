@@ -30,12 +30,19 @@ import (
 )
 
 // connectVerb is the one subcommand every product namespace answers to without
-// its module declaring it: the shell implements "wso2 <namespace> connect
+// its module declaring it: the shell implements "choreo <namespace> connect
 // <url>" itself, identically for every product, so no module's own command
 // tree ever carries it. It is named here once, for every module, rather than
 // copied into each module's own protection, which is what would let it drift
 // the way a hand-maintained list does.
 const connectVerb = "connect"
+
+// shellConnectGroups are the shell's own command groups that serve a connect
+// of their own, such as "choreo github connect", which authorizes GitHub for
+// every product. They are no product's namespace, so a module naming their
+// connect names the shell's command, not one of its own under a wrong
+// namespace.
+var shellConnectGroups = map[string]bool{"github": true}
 
 // helpFlag is the flag Cobra gives every command whether or not it declares
 // one, spelled the way a reader runs it. It is not read from the constant a
@@ -145,13 +152,13 @@ func ownCommandPatterns(tree commandtree.Tree) []commandCheck {
 
 	checks := make([]commandCheck, len(words))
 	for index, word := range words {
-		// One word between "wso2" and the command is the namespace a reader
-		// would type. Requiring exactly one is what tells "wso2 identity
+		// One word between "choreo" and the command is the namespace a reader
+		// would type. Requiring exactly one is what tells "choreo identity
 		// resource-servers" apart from a sentence that merely mentions
-		// resource-servers somewhere after the word wso2.
+		// resource-servers somewhere after the word choreo.
 		checks[index] = commandCheck{
 			word:    word,
-			pattern: regexp.MustCompile(`\bwso2\s+(\S+)\s+` + regexp.QuoteMeta(word) + `\b`),
+			pattern: regexp.MustCompile(`\bchoreo\s+(\S+)\s+` + regexp.QuoteMeta(word) + `\b`),
 		}
 	}
 	return checks
@@ -164,7 +171,7 @@ func commandViolations(file, literal, namespace string, checks []commandCheck) [
 	for _, check := range checks {
 		for _, match := range check.pattern.FindAllStringSubmatch(literal, -1) {
 			named := match[1]
-			if named == namespace {
+			if named == namespace || check.word == connectVerb && shellConnectGroups[named] {
 				continue
 			}
 			violations = append(violations, fmt.Sprintf(

@@ -36,7 +36,7 @@ import (
 //
 // Defaults come from the installed product's descriptor and are frozen into
 // the record when it is written (ADR 0016). Nothing at command time consults a
-// descriptor to fill a gap, so a later wso2 product update changes no
+// descriptor to fill a gap, so a later choreo product update changes no
 // authentication behaviour until a context is applied again.
 
 // productSpec is one product as a user states it. Every member but URL is
@@ -128,7 +128,7 @@ type installNeed struct {
 	Installed string
 }
 
-// String names the install the way wso2 product install spells it.
+// String names the install the way choreo product install spells it.
 func (n installNeed) String() string {
 	if n.Version == "" {
 		return n.Namespace
@@ -277,6 +277,9 @@ func resolveProduct(namespace string, descriptor *modules.ProductDescriptor, spe
 		Endpoint: spec.URL, Audience: spec.Audience, Scopes: spec.Scopes, Grant: spec.Grant,
 		ClientIDVariable: spec.ClientIDVariable, ClientSecretVariable: spec.ClientSecretVariable,
 	}
+	if target.WSO2Cloud() {
+		return resolveCloudProduct(namespace, descriptor, spec, target, product)
+	}
 	if descriptor == nil {
 		if spec.Gateway != nil {
 			product.Gateway = &contexts.Gateway{Endpoint: spec.Gateway.URL, Audience: spec.Gateway.Audience,
@@ -309,10 +312,7 @@ func resolveProduct(namespace string, descriptor *modules.ProductDescriptor, spe
 			return contexts.Product{}, machineNotAccepted(namespace, target.Name, *descriptor, asked)
 		}
 	} else if spec.ClientSecretVariable != "" || spec.ClientIDVariable != "" {
-		return contexts.Product{}, problem.New(problem.CategoryUsage, "shell.conflicting_arguments",
-			fmt.Sprintf("--client-secret-variable records a product credential, which belongs to a "+
-				"client-credentials context; %q logs in through the browser", target.Name)).
-			WithRecovery("Omit the credential variables for this context.")
+		return contexts.Product{}, browserProductCredential(target)
 	}
 	switch {
 	case product.Grant != nil:
@@ -350,6 +350,68 @@ func resolveProduct(namespace string, descriptor *modules.ProductDescriptor, spe
 		product.Audience = spec.URL
 	}
 	return product, resolveGateway(namespace, descriptor, spec, target, &product)
+}
+
+// resolveCloudProduct builds the record for a product on a Choreo Cloud
+// context. The descriptor's grant is set aside: a token exchange there carries
+// no permission scopes, so unless a person states a grant the product is
+// reached by its own authorization at the context's login issuer, under its
+// own resource and exactly its own scopes. A login provider's descriptor
+// describes a deployment of its own, not a product behind the Cloud gateway,
+// so it is not refused here as recorded elsewhere.
+func resolveCloudProduct(namespace string, descriptor *modules.ProductDescriptor, spec productSpec,
+	target contexts.Context, product contexts.Product) (contexts.Product, error) {
+	if target.Login.Kind != contexts.KindClientCredentials &&
+		(spec.ClientSecretVariable != "" || spec.ClientIDVariable != "") {
+		return contexts.Product{}, browserProductCredential(target)
+	}
+	if target.Login.Kind == contexts.KindClientCredentials && descriptor != nil {
+		asked := modules.MachineInline
+		if spec.ClientSecretVariable != "" {
+			asked = modules.MachineCredential
+		}
+		if !descriptor.AllowsMachine(asked) {
+			return contexts.Product{}, machineNotAccepted(namespace, target.Name, *descriptor, asked)
+		}
+	}
+	known := cloudProducts[namespace]
+	switch {
+	case spec.Scopes != nil:
+	case known.scopes != nil:
+		product.Scopes = slices.Clone(known.scopes)
+	case descriptor != nil:
+		product.Scopes = descriptor.Scopes
+	}
+	if product.Audience == "" && known.audience != "" {
+		product.Audience = known.audience
+	}
+	if product.Audience == "" {
+		product.Audience = spec.URL
+	}
+	if spec.Gateway != nil && descriptor != nil {
+		if err := resolveGateway(namespace, descriptor, spec, target, &product); err != nil {
+			return contexts.Product{}, err
+		}
+	} else if spec.Gateway != nil {
+		product.Gateway = &contexts.Gateway{Endpoint: spec.Gateway.URL, Audience: spec.Gateway.Audience,
+			Scopes: spec.Gateway.Scopes}
+	}
+	// A gateway under the product's own resource server accepts the product's
+	// token, so it carries the product's scopes rather than none: a sibling
+	// authorization for no scopes would grant it nothing to check.
+	if gateway := product.Gateway; gateway != nil && gateway.Scopes == nil && gateway.Audience == product.Audience {
+		gateway.Scopes = slices.Clone(product.Scopes)
+	}
+	return product, nil
+}
+
+// browserProductCredential refuses a product credential on a context that
+// signs in through the browser.
+func browserProductCredential(target contexts.Context) problem.Problem {
+	return problem.New(problem.CategoryUsage, "shell.conflicting_arguments",
+		fmt.Sprintf("--client-secret-variable records a product credential, which belongs to a "+
+			"client-credentials context; %q logs in through the browser", target.Name)).
+		WithRecovery("Omit the credential variables for this context.")
 }
 
 // resolveGateway fills in a product's gateway record from its spec, when the
@@ -413,7 +475,7 @@ func productURL(flag, raw string) (string, error) {
 	if parsed.User != nil {
 		return "", problem.New(problem.CategoryUsage, "shell.invalid_argument",
 			fmt.Sprintf("the %s value carries a user name or password, which a URL here may not", flag)).
-			WithRecovery("Pass the URL on its own. The shell authenticates through wso2 login, so a " +
+			WithRecovery("Pass the URL on its own. The shell authenticates through choreo login, so a " +
 				"credential in the URL is never used. The value is not repeated here.")
 	}
 	// The document would refuse the URL anyway; refusing it here names the
@@ -465,7 +527,7 @@ func providerServed(provider string) bool {
 // URL to correct and the search should stop.
 func loginProviderElsewhere(namespace string, descriptor modules.ProductDescriptor, spec productSpec,
 	target contexts.Context) problem.Problem {
-	recovery := fmt.Sprintf("Create a context that signs in through %s: wso2 context create <name> "+
+	recovery := fmt.Sprintf("Create a context that signs in through %s: choreo context create <name> "+
 		"--login-product %s --url %s.", providerLabel(descriptor.Provider), namespace, spec.URL)
 	if !providerServed(target.Login.Provider) {
 		recovery = fmt.Sprintf("No module serves %s yet. ", providerLabel(target.Login.Provider)) + recovery
@@ -499,7 +561,7 @@ func machineNotAccepted(namespace, name string, descriptor modules.ProductDescri
 	return problem.New(problem.CategoryAuthPolicy, "auth.product_not_configured",
 		fmt.Sprintf("the %s product does not accept the machine client the %q context holds, "+
 			"so it needs a credential of its own", namespace, name)).
-		WithRecovery(fmt.Sprintf("Register a client for this CLI on the product (wso2 %s bootstrap "+
+		WithRecovery(fmt.Sprintf("Register a client for this CLI on the product (choreo %s bootstrap "+
 			"does) and pass --client-id <id> --client-secret-variable <VAR> naming its credential; "+
 			"the values stay in the environment.", namespace))
 }

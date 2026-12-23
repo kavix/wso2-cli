@@ -73,7 +73,7 @@ func (f *shellFlags) read(namespace string, args []string) (int, error) {
 	case argument == "--context" || strings.HasPrefix(argument, "--context="):
 		name, consumed := contextFlagValue(args)
 		if name == "" {
-			return 0, missingContextValue(fmt.Sprintf("Run wso2 %s --context <name>.", namespace))
+			return 0, missingContextValue(fmt.Sprintf("Run choreo %s --context <name>.", namespace))
 		}
 		f.contextName = name
 		return consumed, nil
@@ -101,25 +101,21 @@ func (f *shellFlags) read(namespace string, args []string) (int, error) {
 // that is not built on Cobra — is parsed the way every module was before: the
 // command path is the leading run of plain words, and everything from the first
 // unrecognised flag onward is the module's to interpret or refuse.
-func parseProductArgs(namespace string, declared parsetree.Tree, args []string) (productLine, error) {
+func parseProductArgs(namespace string, declared parsetree.Tree, args []string, mode output.Mode) (productLine, error) {
 	if !declared.Declared() {
-		return parseUndeclaredProductArgs(namespace, args)
+		return parseUndeclaredProductArgs(namespace, args, mode)
 	}
 
 	routed := declared.Route(args)
-	// An unmodified Cobra root refuses a plain word that names no subcommand,
-	// and passes one along anywhere below the root. Matching that is what keeps
-	// the shell from refusing a command the module would have run, or running
-	// one it would have refused.
-	if routed.Unrouted != "" && len(routed.Command.Path) == 0 && declared.RootHasChildren() {
-		return productLine{}, unknownProductCommand(namespace, routed.Unrouted, declared)
+	if namesNoCommand(declared, routed) {
+		return productLine{}, unknownProductCommand(namespace, routed, declared)
 	}
 
 	var (
 		arguments []string
 		help      bool
 	)
-	flags := shellFlags{mode: output.ModeTable}
+	flags := shellFlags{mode: mode}
 	for index := 0; index < len(args); index++ {
 		if routed.Path[index] {
 			continue
@@ -198,9 +194,9 @@ type productLine struct {
 // declaration it cannot tell whether the word after that flag is the flag's
 // value or a command of its own. Everything from there is the module's to
 // interpret or refuse.
-func parseUndeclaredProductArgs(namespace string, args []string) (productLine, error) {
+func parseUndeclaredProductArgs(namespace string, args []string, mode output.Mode) (productLine, error) {
 	var command []string
-	flags := shellFlags{mode: output.ModeTable}
+	flags := shellFlags{mode: mode}
 	remaining := args
 	for len(remaining) > 0 {
 		consumed, failure := flags.read(namespace, remaining)
@@ -246,7 +242,7 @@ func parseUndeclaredProductArgs(namespace string, args []string) (productLine, e
 func undeclaredModuleHelp(namespace string) problem.Problem {
 	return problem.New(problem.CategoryUsage, "shell.module_help_undeclared",
 		fmt.Sprintf("the installed %s module does not describe its commands to the shell", namespace)).
-		WithRecovery(fmt.Sprintf("Run wso2 product install %s --channel stable to install a build that does, "+
+		WithRecovery(fmt.Sprintf("Run choreo product install %s --channel stable to install a build that does, "+
 			"or see the module's own documentation.", namespace))
 }
 
@@ -331,18 +327,46 @@ func asksForHelp(value string, attached bool) bool {
 	return err == nil && asked
 }
 
-// unknownProductCommand reports a word that names no command the module serves.
+// namesNoCommand reports whether the plain word Route could not place is a
+// command that does not exist, rather than an argument to one that does.
+//
+// At the namespace root the answer is Cobra's: an unmodified root refuses a
+// plain word that names no subcommand. Below the root Cobra passes the word
+// along, and the shell does too wherever the command found runs — "apps myapp"
+// is apps with an argument, and refusing it would refuse a line the module
+// itself accepts. A command that runs nothing is the exception. It has only its
+// children to offer, so a word that names none of them is a mistake, and Cobra's
+// own answer there — the group's help page and a successful exit — is the
+// silent parent page docs/guides/command-design.md says an unknown command must
+// never get.
+func namesNoCommand(declared parsetree.Tree, routed parsetree.Routed) bool {
+	if routed.Unrouted == "" || !declared.HasChildren(routed.Command.Path) {
+		return false
+	}
+	return len(routed.Command.Path) == 0 || !routed.Command.Runnable
+}
+
+// unknownProductCommand reports a word that names no command the module serves
+// beneath the command the line reached.
 //
 // Naming it here is the point of the declaration. Before one existed the words
 // went to the module, which answered for itself and could not be asked what it
 // would have accepted, so the shell had nothing to suggest.
-func unknownProductCommand(namespace, typed string, declared parsetree.Tree) problem.Problem {
-	reported := problem.New(problem.CategoryUsage, "shell.unknown_product_command",
-		fmt.Sprintf("the %s module has no %q command", namespace, typed))
-	if closest := closestCommand(declared, typed); closest != "" {
-		return reported.WithRecovery(fmt.Sprintf("Did you mean wso2 %s %s?", namespace, closest))
+func unknownProductCommand(namespace string, routed parsetree.Routed, declared parsetree.Tree) problem.Problem {
+	parent := routed.Command
+	label := commandLabel(namespace, parent)
+	message := fmt.Sprintf("%s has no %q command", label, routed.Unrouted)
+	if len(parent.Path) == 0 {
+		message = fmt.Sprintf("the %s module has no %q command", namespace, routed.Unrouted)
 	}
-	return reported.WithRecovery(fmt.Sprintf("Run wso2 %s --help to see what it does.", namespace))
+	reported := problem.New(problem.CategoryUsage, "shell.unknown_product_command", message)
+	if closest := closestCommand(declared, parent.Path, routed.Unrouted); closest != "" {
+		return reported.WithRecovery(fmt.Sprintf("Did you mean %s %s?", label, closest))
+	}
+	if len(parent.Path) == 0 {
+		return reported.WithRecovery(fmt.Sprintf("Run %s --help to see what it does.", label))
+	}
+	return reported.WithRecovery(fmt.Sprintf("Run %s --help to see its commands.", label))
 }
 
 // suggestionDistance is how far a mistyped word may be from a real command
@@ -351,15 +375,13 @@ func unknownProductCommand(namespace, typed string, declared parsetree.Tree) pro
 // two would be a difference nobody decided on.
 const suggestionDistance = 2
 
-// closestCommand reports the declared command nearest to what was typed, or the
-// empty string when nothing is near enough to be worth offering.
-func closestCommand(declared parsetree.Tree, typed string) string {
+// closestCommand reports the command declared directly beneath parent nearest
+// to what was typed, or the empty string when nothing is near enough to be
+// worth offering.
+func closestCommand(declared parsetree.Tree, parent []string, typed string) string {
 	best, bestDistance := "", 0
-	for _, candidate := range declared.Commands() {
-		if len(candidate.Path) != 1 {
-			continue
-		}
-		name := candidate.Path[0]
+	for _, candidate := range productChildren(declared, parent) {
+		name := candidate.Path[len(candidate.Path)-1]
 		// A product command is offered on the same terms as a built-in one,
 		// so the threshold is the one the root command hands Cobra rather
 		// than a second number that could drift from it. Cobra keeps its own
@@ -432,5 +454,5 @@ func missingProductFlagValue(namespace string, found commandtree.Command, spelli
 
 // commandLabel renders a product command the way a user typed it.
 func commandLabel(namespace string, found commandtree.Command) string {
-	return strings.TrimSpace("wso2 " + namespace + " " + strings.Join(found.Path, " "))
+	return strings.TrimSpace("choreo " + namespace + " " + strings.Join(found.Path, " "))
 }

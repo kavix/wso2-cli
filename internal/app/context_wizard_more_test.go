@@ -38,9 +38,9 @@ import (
 	"github.com/wso2/wso2-cli/internal/modules/fixture"
 )
 
-// TestContextCreateWizardLogsInAfterCreate proves the path from wso2 context
+// TestContextCreateWizardLogsInAfterCreate proves the path from choreo context
 // create's wizard into a login (#189): agreeing to "Log in now?" runs the
-// same wso2 login the person would have typed next, against the context the
+// same choreo login the person would have typed next, against the context the
 // wizard just wrote.
 func TestContextCreateWizardLogsInAfterCreate(t *testing.T) {
 	keyring.MockInit()
@@ -56,8 +56,8 @@ func TestContextCreateWizardLogsInAfterCreate(t *testing.T) {
 		return nil
 	}
 	shell.Reader = strings.NewReader("" +
-		"1\n" + // Sign in with: Thunder, through iam
 		issuer.URL + "\n" + // Thunder URL
+		"\n" + // Client ID: the descriptor's
 		"\n" + // Sign in using: browser
 		"3\n" + // Skip products
 		"\n" + // Create: yes
@@ -100,7 +100,7 @@ func TestAskThunderLoginRefusesAProductThatDoesNotLoginProvide(t *testing.T) {
 			shell, _, _ := newShell(t)
 			module := fixture.Module{Namespace: "iam", Version: "0.1.0", Product: descriptor}
 			installFixture(t, shell, module)
-			shell.Reader = strings.NewReader("1\n") // Sign in with: Thunder
+			shell.Reader = failIfReadReader{t}
 			code, _, errOut := run(t, shell, "context", "create", "local")
 			if code != exit.Usage {
 				t.Fatalf("exit %d, want usage: %s", code, errOut)
@@ -131,7 +131,6 @@ func TestAskThunderLoginPromptsForAMissingClientIDAndAudience(t *testing.T) {
 			Provider: contexts.ProviderThunder, Audience: modules.AudienceResource, Scopes: []string{"system"},
 		}})
 	shell.Reader = strings.NewReader("" +
-		"1\n" + // Sign in with: Thunder, through iam
 		"https://thunder.example\n" + // Thunder URL
 		"cli-manual\n" + // Client ID, which the descriptor names none of
 		"https://aud.example\n" + // Audience, which the descriptor names none of
@@ -204,6 +203,9 @@ func TestContextProductAddWizardAcceptsAnEmptyGatewayAnswer(t *testing.T) {
 	api := contextNamed(t, loadDocument(t, shell), "local").Products["api"]
 	if api.Gateway != nil {
 		t.Errorf("an empty answer recorded a gateway: %+v", api.Gateway)
+	}
+	if want := "The same without questions:\n  choreo context product add api --url " + apiURL + " --context local\n"; !strings.Contains(errOut, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, errOut)
 	}
 }
 

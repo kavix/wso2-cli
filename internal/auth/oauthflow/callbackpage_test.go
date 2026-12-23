@@ -82,8 +82,7 @@ func fetchCallback(t *testing.T, label string, deadline time.Duration,
 }
 
 // TestAcceptedCallbackNamesTheProduct covers the page a person actually reaches
-// after signing in. One wso2 login opens this page once per product session, so
-// naming the product is what tells the second tab apart from the first.
+// after signing in, which names the products the tab authorized.
 func TestAcceptedCallbackNamesTheProduct(t *testing.T) {
 	var authorizationCode string
 	page := fetchCallback(t, "apim", 30*time.Second, func(code, state string) url.Values {
@@ -118,7 +117,7 @@ func TestAcceptedCallbackWithoutProduct(t *testing.T) {
 		return url.Values{"code": {code}, "state": {state}}
 	})
 
-	if !strings.Contains(page.body, "The WSO2 CLI can now run commands for you.") {
+	if !strings.Contains(page.body, "The Choreo CLI can now run commands for you.") {
 		t.Fatalf("the accepted page without a product lost its sentence:\n%s", page.body)
 	}
 	if strings.Contains(page.body, "<strong>") {

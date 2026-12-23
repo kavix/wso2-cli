@@ -18,6 +18,8 @@ package app_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,7 +28,7 @@ import (
 )
 
 // TestOrgCurrentOnAnUnconfiguredMachineReportsAState proves the same fact
-// wso2 context current reports for the same situation, worded the same way,
+// choreo context current reports for the same situation, worded the same way,
 // exits 0: an unconfigured machine has done nothing wrong.
 func TestOrgCurrentOnAnUnconfiguredMachineReportsAState(t *testing.T) {
 	shell, out, errOut := newShell(t)
@@ -37,7 +39,7 @@ func TestOrgCurrentOnAnUnconfiguredMachineReportsAState(t *testing.T) {
 	if errOut.Len() != 0 {
 		t.Errorf("an unconfigured machine wrote to stderr:\n%s", errOut)
 	}
-	if !strings.Contains(out.String(), "wso2 context apply") {
+	if !strings.Contains(out.String(), "choreo context apply") {
 		t.Errorf("the report does not name what to run next:\n%s", out)
 	}
 }
@@ -104,7 +106,7 @@ func TestOrgUseWritesTheOrganizationAndNamesTheContext(t *testing.T) {
 		t.Errorf("acme's organization = %q, want %q", organization, "new-org")
 	}
 	if organization := contextNamed(t, document, "beta").Organization; organization != "beta-org" {
-		t.Errorf("wso2 org use changed a context other than the selected one: beta = %q", organization)
+		t.Errorf("choreo org use changed a context other than the selected one: beta = %q", organization)
 	}
 	if !strings.Contains(out.String(), "acme") {
 		t.Errorf("the output does not name the context that was edited:\n%s", out)
@@ -154,7 +156,7 @@ func TestOrgUseWarnsThatABoundSessionNoLongerMatches(t *testing.T) {
 
 // TestOrgUseOnAMachineWithNoContextsRefusesWithGuidance covers the write-side
 // counterpart of the unconfigured-machine state org current reports: unlike a
-// read, there is nothing for wso2 org use to write to, so it refuses rather
+// read, there is nothing for choreo org use to write to, so it refuses rather
 // than reporting a state.
 func TestOrgUseOnAMachineWithNoContextsRefusesWithGuidance(t *testing.T) {
 	shell, out, errOut := newShell(t)
@@ -166,7 +168,7 @@ func TestOrgUseOnAMachineWithNoContextsRefusesWithGuidance(t *testing.T) {
 	if !strings.Contains(errOut.String(), "shell.no_context_configured") {
 		t.Errorf("stderr does not carry shell.no_context_configured:\n%s", errOut)
 	}
-	if !strings.Contains(errOut.String(), "wso2 context apply") {
+	if !strings.Contains(errOut.String(), "choreo context apply") {
 		t.Errorf("the refusal does not name what to run next:\n%s", errOut)
 	}
 }
@@ -174,7 +176,7 @@ func TestOrgUseOnAMachineWithNoContextsRefusesWithGuidance(t *testing.T) {
 // TestOrgUseWriteSurvivesAConcurrentWriterTheWayContextUseDoes proves the
 // write goes through contexts.Update rather than a load-then-Save pair, by
 // checking the same property TestContextUseSelectsAndWritesNothingElse checks
-// for wso2 context use: nothing besides the organization field changes.
+// for choreo context use: nothing besides the organization field changes.
 func TestOrgUseWriteSurvivesAConcurrentWriterTheWayContextUseDoes(t *testing.T) {
 	shell, _, errOut := newShell(t)
 	seeded := identityOnlyDocument()
@@ -195,15 +197,14 @@ func TestOrgUseWriteSurvivesAConcurrentWriterTheWayContextUseDoes(t *testing.T) 
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	if string(beforeJSON) != string(afterJSON) {
-		t.Errorf("wso2 org use changed more than the organization:\nbefore %s\nafter  %s", beforeJSON, afterJSON)
+		t.Errorf("choreo org use changed more than the organization:\nbefore %s\nafter  %s", beforeJSON, afterJSON)
 	}
 }
 
-// TestOrgListRefusesAsAnUnknownSubcommand proves R11 was not half-built: org
-// list is deferred, and typing it must refuse in the ordinary way rather than
-// silently print help and exit 0, which is what a non-Runnable parent command
-// with unmatched args does by default in Cobra.
-func TestOrgListRefusesAsAnUnknownSubcommand(t *testing.T) {
+// TestOrgListRefusesForWantOfASource: no endpoint lists the organizations a
+// user belongs to, so org list refuses by name and points at the way an
+// organization is chosen, rather than printing help and exiting 0.
+func TestOrgListRefusesForWantOfASource(t *testing.T) {
 	shell, out, errOut := newShell(t)
 	installLogin(t, shell, identityOnlyDocument())
 
@@ -211,11 +212,21 @@ func TestOrgListRefusesAsAnUnknownSubcommand(t *testing.T) {
 		t.Fatalf("exit code = %d, want the usage class %d; stdout: %s stderr: %s",
 			code, exit.Usage, out, errOut)
 	}
-	if !strings.Contains(errOut.String(), "shell.unknown_command") {
-		t.Errorf("stderr does not carry shell.unknown_command:\n%s", errOut)
+	if !strings.Contains(errOut.String(), "shell.organization_list_unavailable") {
+		t.Errorf("stderr does not carry shell.organization_list_unavailable:\n%s", errOut)
 	}
 	if !strings.Contains(errOut.String(), "org current") || !strings.Contains(errOut.String(), "org use") {
-		t.Errorf("the refusal does not name what wso2 org does support:\n%s", errOut)
+		t.Errorf("the refusal does not name what choreo org does support:\n%s", errOut)
+	}
+}
+
+func TestOrgListIsKeptOutOfHelp(t *testing.T) {
+	shell, out, errOut := newShell(t)
+	if code := shell.Run([]string{"org", "--help"}); code != exit.OK {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if strings.Contains(out.String(), "list") {
+		t.Errorf("org help lists a command that always refuses:\n%s", out)
 	}
 }
 
@@ -285,6 +296,26 @@ func TestOrgUseIsRefusedForAWrongArgumentCount(t *testing.T) {
 	}
 }
 
+// TestOrgUseWithNoArgumentReportsAContextDocumentItCannotRead proves the
+// document's own refusal reaches the person, not a missing argument.
+func TestOrgUseWithNoArgumentReportsAContextDocumentItCannotRead(t *testing.T) {
+	shell, _, errOut := newShell(t)
+	path := contexts.Path(shell.StateRoot)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := shell.Run([]string{"org", "use"}); code != exit.Usage {
+		t.Fatalf("exit code = %d, want the usage class %d; stderr: %s", code, exit.Usage, errOut)
+	}
+	if !strings.Contains(errOut.String(), "contexts.document_malformed") {
+		t.Errorf("stderr does not carry contexts.document_malformed:\n%s", errOut)
+	}
+}
+
 // TestTheOrgFamilyRefusesTheContextFlag proves --context is not honoured by
 // this family, exactly as the context family refuses it: naming a context
 // with --context alongside a family that always acts on the selected one
@@ -331,6 +362,9 @@ func TestOrgUseIsRefusedOnAProviderWithoutOrganizationSwitch(t *testing.T) {
 			seeded := identityOnlyDocument()
 			seeded.Contexts = []contexts.Context{acmeCloud("acme")}
 			seeded.Contexts[0].Login.Provider = provider
+			// A self-hosted one: a Choreo Cloud context on ThunderID switches by
+			// signing in again (org_cloud_test.go).
+			seeded.Contexts[0].Type = contexts.TypeOnprem
 			if provider == contexts.ProviderThunder {
 				seeded.Contexts[0].Products = map[string]contexts.Product{"iam": {
 					Endpoint: "http://localhost:8492", Audience: "https://localhost:8090/mcp", Scopes: []string{"system"}}}
@@ -357,7 +391,7 @@ func TestOrgUseIsRefusedOnAProviderWithoutOrganizationSwitch(t *testing.T) {
 // organization, and clearing one is not that. A context that already carries
 // an organization on such a provider has every product command refused by the
 // broker with auth.organization_switch_unsupported, whose recovery says to
-// leave the organization unset — and wso2 org use is the only command that
+// leave the organization unset — and choreo org use is the only command that
 // writes the field, so refusing it here would leave the document with no way
 // out of the state its own recovery tells the user to leave.
 func TestOrgUseClearsTheOrganizationOnAProviderWithoutOrganizationSwitch(t *testing.T) {
@@ -367,6 +401,9 @@ func TestOrgUseClearsTheOrganizationOnAProviderWithoutOrganizationSwitch(t *test
 			seeded := identityOnlyDocument()
 			seeded.Contexts = []contexts.Context{acmeCloud("acme", "stuck-org")}
 			seeded.Contexts[0].Login.Provider = provider
+			// A self-hosted one: a Choreo Cloud context on ThunderID switches by
+			// signing in again (org_cloud_test.go).
+			seeded.Contexts[0].Type = contexts.TypeOnprem
 			if provider == contexts.ProviderThunder {
 				seeded.Contexts[0].Products = map[string]contexts.Product{"iam": {
 					Endpoint: "http://localhost:8492", Audience: "https://localhost:8090/mcp", Scopes: []string{"system"}}}

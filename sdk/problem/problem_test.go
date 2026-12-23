@@ -43,9 +43,9 @@ func TestNewBuildsAProblemWithNoRecovery(t *testing.T) {
 func TestWithRecoveryReturnsACopyCarryingTheRecovery(t *testing.T) {
 	base := problem.New(problem.CategoryUsage, "reference.bad_flag", "the flag is not recognized")
 
-	withRecovery := base.WithRecovery("Run wso2 reference --help to see the available flags.")
+	withRecovery := base.WithRecovery("Run choreo reference --help to see the available flags.")
 
-	if withRecovery.Recovery != "Run wso2 reference --help to see the available flags." {
+	if withRecovery.Recovery != "Run choreo reference --help to see the available flags." {
 		t.Errorf("recovery is %q, want the guidance text", withRecovery.Recovery)
 	}
 	if base.Recovery != "" {
@@ -83,6 +83,9 @@ func TestCategoriesAreDistinctStableStrings(t *testing.T) {
 		problem.CategoryModuleTrust:    "module_trust",
 		problem.CategoryModuleProcess:  "module_process",
 		problem.CategoryProductService: "product_service",
+		problem.CategoryNotFound:       "not_found",
+		problem.CategoryConflict:       "conflict",
+		problem.CategoryUnreachable:    "unreachable",
 	}
 	for category, want := range categories {
 		if string(category) != want {

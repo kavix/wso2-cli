@@ -18,6 +18,7 @@ package app_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/wso2/wso2-cli/internal/contexts"
 	"github.com/wso2/wso2-cli/internal/contexts/fixture"
 	"github.com/wso2/wso2-cli/internal/exit"
+	"github.com/wso2/wso2-cli/internal/output"
 )
 
 // credentialRef is the secure-store entry the login fixtures store under.
@@ -60,7 +62,7 @@ func identityDoc(kind string) func(string) contexts.Document {
 		document.Contexts[0].Login.Kind = kind
 		if kind == contexts.KindClientCredentials {
 			document.Contexts[0].CredentialRef = ""
-			document.Contexts[0].Login.ClientSecretVariable = "WSO2_ACME_CLIENT_SECRET"
+			document.Contexts[0].Login.ClientSecretVariable = "CHOREO_ACME_CLIENT_SECRET"
 		}
 		return document
 	}
@@ -80,8 +82,8 @@ func installLogin(t *testing.T, shell app.Shell, document contexts.Document) {
 // it refused before starting a login rather than during one.
 func newLoginShell(t *testing.T) (app.Shell, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
-	t.Setenv("WSO2_CONTEXT", "")
-	t.Setenv("WSO2_NO_INPUT", "")
+	t.Setenv("CHOREO_CONTEXT", "")
+	t.Setenv("CHOREO_NO_INPUT", "")
 	shell, out, errOut := newShell(t)
 	shell.OpenBrowser = func(string) error {
 		t.Error("the shell opened a browser for a login it should have refused")
@@ -101,7 +103,7 @@ func TestLoginRefusals(t *testing.T) {
 		{"no context", nil, nil, nil, "auth.context_not_selected"},
 		{"no-input flag", browserDoc, []string{"--no-input"}, nil, "auth.non_interactive"},
 		{"no-input environment", browserDoc, nil,
-			map[string]string{"WSO2_NO_INPUT": "1"}, "auth.non_interactive"},
+			map[string]string{"CHOREO_NO_INPUT": "1"}, "auth.non_interactive"},
 		{"client credentials", identityDoc(contexts.KindClientCredentials), nil, nil, "auth.login_not_required"},
 		{"no-input with an inline identity", identityDoc(contexts.KindClientCredentials),
 			[]string{"--no-input"}, nil, "auth.login_not_required"},
@@ -112,7 +114,7 @@ func TestLoginRefusals(t *testing.T) {
 		{"no-input flag with a device identity", identityDoc(contexts.KindOAuthDevice),
 			[]string{"--no-input"}, nil, "auth.non_interactive"},
 		{"no-input environment with a device identity", identityDoc(contexts.KindOAuthDevice),
-			nil, map[string]string{"WSO2_NO_INPUT": "1"}, "auth.non_interactive"},
+			nil, map[string]string{"CHOREO_NO_INPUT": "1"}, "auth.non_interactive"},
 		{"personal access token kind", identityDoc(contexts.KindPAT), nil, nil, "auth.kind_not_implemented"},
 	}
 	for _, testCase := range cases {
@@ -150,7 +152,7 @@ func TestLoginRefusesADevelopmentCredentialContext(t *testing.T) {
 			Endpoint:       "https://reference.example.test",
 			Auth: fixture.LegacyAuth{
 				Method:             contexts.MethodDevelopmentCredential,
-				CredentialVariable: "WSO2_DEV_CREDENTIAL",
+				CredentialVariable: "CHOREO_DEV_CREDENTIAL",
 			},
 		}},
 	}); err != nil {
@@ -175,12 +177,12 @@ func TestTheNoInputRefusalNamesTheControlThatFired(t *testing.T) {
 		want string
 	}{
 		{"the flag", []string{"--no-input"}, "", "--no-input"},
-		{"the environment variable", nil, "1", "WSO2_NO_INPUT"},
+		{"the environment variable", nil, "1", "CHOREO_NO_INPUT"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			shell, _, errOut := newLoginShell(t)
 			if testCase.env != "" {
-				t.Setenv("WSO2_NO_INPUT", testCase.env)
+				t.Setenv("CHOREO_NO_INPUT", testCase.env)
 			}
 			installLogin(t, shell, browserDoc("https://issuer.example.test"))
 
@@ -196,7 +198,7 @@ func TestTheNoInputRefusalNamesTheControlThatFired(t *testing.T) {
 			if !strings.Contains(errOut.String(), "non-interactive mode") {
 				t.Errorf("the refusal no longer names non-interactive mode:\n%s", errOut)
 			}
-			// wso2 context create --client-secret-variable creates the
+			// choreo context create --client-secret-variable creates the
 			// client-credentials context automation needs (#220), so the
 			// recovery names that command rather than a file to edit by hand.
 			if !strings.Contains(errOut.String(), "--client-secret-variable") {
@@ -207,13 +209,13 @@ func TestTheNoInputRefusalNamesTheControlThatFired(t *testing.T) {
 }
 
 func TestLoginRefusesUnknownArguments(t *testing.T) {
-	// --non-interactive is the spelling wso2 login shipped before #122 renamed
+	// --non-interactive is the spelling choreo login shipped before #122 renamed
 	// it. It is listed here so the rename cannot be half-applied: a build that
 	// still answered to it would fail this test rather than quietly accept both.
 	//
 	// A flag and an argument are refused by different parts now that login
 	// declares its flags: an unknown flag by the root's flag-error hook, which
-	// names the flag and points at wso2 help exactly as it does for every other
+	// names the flag and points at choreo help exactly as it does for every other
 	// declared-flag command, and a stray argument by login's own Args
 	// validator, whose recovery is login's usage line. Both are usage
 	// refusals, which is the part a caller branches on.
@@ -222,7 +224,7 @@ func TestLoginRefusesUnknownArguments(t *testing.T) {
 		names    string
 	}{
 		{"--nope", "--nope"},
-		{"extra", "wso2 login"},
+		{"extra", "choreo login"},
 		{"--non-interactive", "--non-interactive"},
 	} {
 		t.Run(testCase.argument, func(t *testing.T) {
@@ -501,6 +503,44 @@ func TestLoginCompletesFromThePrintedURL(t *testing.T) {
 	}
 }
 
+// TestALoginWithNoTerminalStillWaitsOnTheBrowser proves a missing terminal is
+// not --no-input for a login: an agent runs the shell without one, prints the
+// authorization URL it finds on standard error for a person to open, and the
+// login completes. Only an explicit --no-input refuses it (TestLoginRefusals).
+func TestALoginWithNoTerminalStillWaitsOnTheBrowser(t *testing.T) {
+	if output.StdinIsTerminal() {
+		t.Skip("standard input is a terminal; this test needs one that is not")
+	}
+	keyring.MockInit()
+	issuer := fakeissuer.New(t, fakeissuer.Options{Audience: "reference-status"})
+	shell, out, _ := newLoginShell(t)
+	installLogin(t, shell, browserDoc(issuer.URL))
+	printed := &syncBuilder{}
+	shell.Streams.Err = printed
+	shell.OpenBrowser = func(string) error {
+		return errNoBrowser
+	}
+
+	codes := make(chan exit.Code, 1)
+	go func() { codes <- shell.Run([]string{"login", "--output", "json"}) }()
+
+	response, err := http.Get(waitForURL(t, printed))
+	if err != nil {
+		t.Fatalf("follow the printed URL: %v", err)
+	}
+	_ = response.Body.Close()
+
+	if code := <-codes; code != exit.OK {
+		t.Fatalf("a login with no terminal failed: exit %d, stderr %s", code, printed)
+	}
+	if !strings.Contains(printed.String(), issuer.URL+"/authorize") {
+		t.Errorf("the authorization URL is not on standard error:\n%s", printed)
+	}
+	if strings.Contains(out.String(), "/authorize") || !json.Valid(out.Bytes()) {
+		t.Errorf("standard output is not one JSON document free of the URL:\n%s", out)
+	}
+}
+
 // TestLoginSelectsTheContextNamedByTheFlag proves --context overrides the
 // default rather than merely being read: the default context would start a
 // browser login, and the named one has no login step at all.
@@ -514,7 +554,7 @@ func TestLoginSelectsTheContextNamedByTheFlag(t *testing.T) {
 			Kind:                 contexts.KindClientCredentials,
 			Issuer:               "https://issuer.example.test",
 			ClientID:             "client-ci",
-			ClientSecretVariable: "WSO2_ACME_CLIENT_SECRET",
+			ClientSecretVariable: "CHOREO_ACME_CLIENT_SECRET",
 		},
 		Organization: "acme",
 	})
@@ -538,13 +578,13 @@ func TestLoginRefusesAContextTheDocumentDoesNotDeclare(t *testing.T) {
 	// A login is the command that creates a context, so an undeclared one is
 	// refused with the flags that would create it (#186).
 	if !strings.Contains(errOut.String(), "shell.missing_required_flag") ||
-		!strings.Contains(errOut.String(), "wso2 login --context nonexistent --url") {
+		!strings.Contains(errOut.String(), "choreo login --context nonexistent --url") {
 		t.Fatalf("an undeclared context was not refused by name:\n%s", errOut)
 	}
 }
 
 // TestLoginRefusesAnIssuerWithoutS256 proves the discovery refusal row reaches
-// the user through wso2 login, with the auth-policy exit class, and not only
+// the user through choreo login, with the auth-policy exit class, and not only
 // through the flow package that raises it.
 func TestLoginRefusesAnIssuerWithoutS256(t *testing.T) {
 	issuer := fakeissuer.New(t, fakeissuer.Options{Audience: "reference-status", OmitS256: true})
@@ -597,8 +637,47 @@ func requireRefusal(t *testing.T, rendered, code string) {
 	if !strings.Contains(rendered, "("+code+")") {
 		t.Fatalf("expected the problem %q in:\n%s", code, rendered)
 	}
-	lines := strings.Split(strings.TrimRight(rendered, "\n"), "\n")
-	if len(lines) < 2 || strings.TrimSpace(lines[1]) == "" {
+	lines := strings.Fields(strings.SplitN(rendered, "\n", 2)[0])
+	if rest := strings.SplitN(rendered, "\n", 2); len(lines) == 0 || len(rest) < 2 || strings.TrimSpace(rest[1]) == "" {
 		t.Fatalf("the problem %q states no recovery:\n%s", code, rendered)
+	}
+}
+
+// The next step names the context a login acted on when a command without
+// --context would act on another.
+func TestLoginNamesTheContextInItsNextStepOnlyWhenItIsNotTheSelectedOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"the selected context": {args: []string{"login"}, want: "Run `choreo reference status` to see"},
+		"another context": {args: []string{"login", "--context", "acme-prod"},
+			want: "Run `choreo reference status --context acme-prod` to see"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keyring.MockInit()
+			issuer := fakeissuer.New(t, fakeissuer.Options{Audience: "reference-status"})
+			shell, out, errOut := newLoginShell(t)
+			document := browserDoc(issuer.URL)
+			prod := document.Contexts[0]
+			prod.Name, prod.CredentialRef = "acme-prod", credentialRef+"-prod"
+			document.Contexts = append(document.Contexts, prod)
+			installLogin(t, shell, document)
+			shell.OpenBrowser = func(authURL string) error {
+				go func() {
+					if response, err := http.Get(authURL); err == nil {
+						_ = response.Body.Close()
+					}
+				}()
+				return nil
+			}
+
+			if code := shell.Run(tc.args); code != exit.OK {
+				t.Fatalf("login failed: exit %d, stderr %s", code, errOut)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("stdout = %q, want %q", out.String(), tc.want)
+			}
+		})
 	}
 }

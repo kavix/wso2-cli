@@ -78,7 +78,7 @@ func TestDownloadRefusesAnArchiveOverTheByteLimit(t *testing.T) {
 // kinds of URL refuse differently: an artifact lives wherever the catalog
 // points, which the "catalog-origin" preference does not govern, so a failed
 // download on a preference-configured client must not send the user to
-// wso2 config — that knob cannot turn this.
+// choreo config — that knob cannot turn this.
 func TestADownloadFailureNeverBlamesTheCatalogOriginPreference(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	server.Close() // closed before use: nothing answers this host.
@@ -247,7 +247,7 @@ func TestUnreachableOriginMessageCarriesNoTransportInternals(t *testing.T) {
 
 // TestUnreachableOriginRecoveryFollowsWhereTheOriginCameFrom is fix round 2's
 // F3(b): a failure to reach an origin the "catalog-origin" preference chose is
-// a configuration to revisit, and the recovery must name wso2 config rather
+// a configuration to revisit, and the recovery must name choreo config rather
 // than blame the network; an origin nobody configured keeps the
 // network-focused recovery.
 func TestUnreachableOriginRecoveryFollowsWhereTheOriginCameFrom(t *testing.T) {
@@ -263,8 +263,8 @@ func TestUnreachableOriginRecoveryFollowsWhereTheOriginCameFrom(t *testing.T) {
 		if !strings.Contains(typed.Recovery, "Check network access") {
 			t.Errorf("recovery = %q, want the network-focused guidance", typed.Recovery)
 		}
-		if strings.Contains(typed.Recovery, "wso2 config") {
-			t.Errorf("recovery = %q, names wso2 config for an origin no preference chose", typed.Recovery)
+		if strings.Contains(typed.Recovery, "choreo config") {
+			t.Errorf("recovery = %q, names choreo config for an origin no preference chose", typed.Recovery)
 		}
 	})
 
@@ -276,7 +276,7 @@ func TestUnreachableOriginRecoveryFollowsWhereTheOriginCameFrom(t *testing.T) {
 			t.Fatalf("err = %v, want a problem", err)
 		}
 		for _, want := range []string{`"catalog-origin" preference`,
-			"wso2 config unset catalog-origin", "wso2 config set catalog-origin"} {
+			"choreo config unset catalog-origin", "choreo config set catalog-origin"} {
 			if !strings.Contains(typed.Recovery, want) {
 				t.Errorf("recovery = %q, want it to contain %q", typed.Recovery, want)
 			}
@@ -440,6 +440,55 @@ func TestValidArtifactURLRefusesANonHTTPScheme(t *testing.T) {
 	for _, artifactURL := range []string{"file:///etc/passwd", "not-a-url", "ftp://example/a.tar.gz", ""} {
 		if err := validArtifactURL(artifactURL); err == nil {
 			t.Errorf("validArtifactURL(%q) succeeded, want a refusal", artifactURL)
+		}
+	}
+}
+
+func TestAnAnsweredRefusalIsNotReportedAsUnreachable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	client := Client{Origin: server.URL, HTTP: server.Client()}
+	_, indexErr := client.Index(context.Background())
+	_, downloadErr := client.Download(context.Background(), server.URL+"/archive.tar.gz", nil)
+	for _, err := range []error{indexErr, downloadErr} {
+		var typed problem.Problem
+		if !errors.As(err, &typed) || typed.Category != problem.CategoryModuleProcess {
+			t.Errorf("err = %v, want a module_process problem: the host answered", err)
+		}
+	}
+
+	server.Close()
+	_, err := client.Download(context.Background(), server.URL+"/archive.tar.gz", nil)
+	var typed problem.Problem
+	if !errors.As(err, &typed) || typed.Category != problem.CategoryUnreachable {
+		t.Errorf("err = %v, want an unreachable problem: nothing answered", err)
+	}
+}
+
+func TestAnAnsweredRefusalDoesNotBlameTheNetwork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/short.tar.gz" {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte("partial"))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	client := Client{Origin: server.URL, HTTP: server.Client()}
+	_, indexErr := client.Index(context.Background())
+	_, statusErr := client.Download(context.Background(), server.URL+"/archive.tar.gz", nil)
+	_, shortErr := client.Download(context.Background(), server.URL+"/short.tar.gz", nil)
+	for _, err := range []error{indexErr, statusErr, shortErr} {
+		var typed problem.Problem
+		if !errors.As(err, &typed) || typed.Category != problem.CategoryModuleProcess {
+			t.Errorf("err = %v, want a module_process problem: the host answered", err)
+			continue
+		}
+		if strings.Contains(typed.Recovery, "network") {
+			t.Errorf("the recovery for a host that answered blames the network: %q", typed.Recovery)
 		}
 	}
 }

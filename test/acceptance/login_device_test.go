@@ -31,7 +31,7 @@ import (
 // This file proves the device authorization login — the mode for a machine
 // whose user has no browser that can reach it.
 //
-// Everything is asserted through `wso2 login` and, where the subject is what a
+// Everything is asserted through `choreo login` and, where the subject is what a
 // module ends up holding, through a product command after it. Nothing reaches
 // into the flow: what a user gets is the two streams, the exit class, what
 // landed in the secure store, and what the product service was shown.
@@ -84,7 +84,7 @@ func TestADeviceLoginEstablishesASessionAndTheModuleReceivesNarrowedAccess(t *te
 	deployment := deviceDeployment(t, pollableDevice("approve", 1))
 
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	afterLogin := deployment.storedSession(t)
 	if afterLogin.RefreshToken == "" {
@@ -125,7 +125,7 @@ func TestADeviceLoginPrintsTheCodeAndURIWhereTheUserCanActOnThem(t *testing.T) {
 	// line rather than merely to appear somewhere in a paragraph.
 	deployment := deviceDeployment(t, pollableDevice("approve", 0))
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 
 	instructions := deployment.errOut.String()
@@ -176,7 +176,7 @@ func TestNoDeviceCodeOrTokenMaterialReachesAnyOutputSurfaceOfADeviceLogin(t *tes
 	// beside it, and printing the two together would be the easy mistake.
 	deployment := deviceDeployment(t, pollableDevice("approve", 0))
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	loginOut, loginErr := deployment.out.String(), deployment.errOut.String()
 	afterLogin := deployment.storedSession(t)
@@ -253,7 +253,7 @@ func TestADeclinedDeviceLoginAndAnAbandonedOneReadDifferently(t *testing.T) {
 			deployment := deviceDeployment(t, testcase.options)
 
 			if code := deployment.shell.Run([]string{"login"}); code != exitAuthPolicy {
-				t.Fatalf("wso2 login exited %d, want the authentication class %d\nstderr:\n%s",
+				t.Fatalf("choreo login exited %d, want the authentication class %d\nstderr:\n%s",
 					code, exitAuthPolicy, deployment.errOut)
 			}
 			refusal := deployment.errOut.String()
@@ -286,7 +286,7 @@ func TestADeploymentWithoutTheDeviceGrantIsRefusedBeforeAnyCodeIsShown(t *testin
 	})
 
 	if code := deployment.shell.Run([]string{"login"}); code != exitAuthPolicy {
-		t.Fatalf("wso2 login exited %d, want the authentication class %d\nstderr:\n%s",
+		t.Fatalf("choreo login exited %d, want the authentication class %d\nstderr:\n%s",
 			code, exitAuthPolicy, deployment.errOut)
 	}
 	refusal := deployment.errOut.String()
@@ -322,7 +322,7 @@ func TestADeviceLoginHonoursTheAdvertisedIntervalAndBacksOffWhenTold(t *testing.
 
 	started := time.Now()
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	polls := deployment.issuer.DevicePolls()
 	if len(polls) != 2 {
@@ -346,7 +346,46 @@ func TestADeviceLoginHonoursTheAdvertisedIntervalAndBacksOffWhenTold(t *testing.
 			"interval was not increased by the five seconds RFC 8628 requires",
 			gap, advertised+increment)
 	}
+	// The longer wait changes what the person sees happen, so it is said once,
+	// in plain words: no error code and no protocol term.
+	stderr := deployment.errOut.String()
+	if got := strings.Count(stderr, slowDownNotice); got != 1 {
+		t.Errorf("stderr says %q %d times, want once:\n%s", slowDownNotice, got, stderr)
+	}
+	if strings.Contains(stderr, "slow_down") {
+		t.Errorf("stderr names the protocol answer:\n%s", stderr)
+	}
 }
+
+func TestADeviceLoginPollsAMarginAfterTheAdvertisedInterval(t *testing.T) {
+	// A deployment that measures the interval between arrivals with no
+	// tolerance answers slow_down to a poll a few milliseconds early, so polls
+	// on the exact interval draw one after ordinary network jitter.
+	deployment := deviceDeployment(t, fakeissuer.Options{
+		RefreshScopeMode:   "honor",
+		DeviceInterval:     1,
+		DevicePendingPolls: 1,
+		DeviceOutcome:      "approve",
+	})
+
+	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
+	}
+	polls := deployment.issuer.DevicePolls()
+	if len(polls) != 2 {
+		t.Fatalf("the deployment was polled %d times, want 2 (one pending, one approved)", len(polls))
+	}
+	const advertised, margin = time.Second, time.Second
+	if gap := polls[1].Sub(polls[0]); gap < advertised+margin/2 {
+		t.Errorf("the second poll came %v after the first, want about %v: no margin over the "+
+			"advertised interval", gap, advertised+margin)
+	}
+	if stderr := deployment.errOut.String(); strings.Contains(stderr, slowDownNotice) {
+		t.Errorf("stderr says the shell was asked to slow down:\n%s", stderr)
+	}
+}
+
+const slowDownNotice = "The sign-in service asked the shell to check less often, so it is waiting a little longer between checks."
 
 func TestAHostileAdvertisedIntervalRefusesRatherThanCrashes(t *testing.T) {
 	// RFC 8628 lets the deployment set the polling interval, and nothing stops
@@ -388,7 +427,7 @@ func TestAHostileAdvertisedIntervalRefusesRatherThanCrashes(t *testing.T) {
 			})
 
 			if code := deployment.shell.Run([]string{"login"}); code != testcase.want {
-				t.Fatalf("wso2 login exited %d, want %d\nstderr:\n%s",
+				t.Fatalf("choreo login exited %d, want %d\nstderr:\n%s",
 					code, testcase.want, deployment.errOut)
 			}
 			// The tell for the defect this guards: a panic reaches the stream
@@ -419,7 +458,7 @@ func TestADeviceLoginRefusesAnIdentityTokenThatDoesNotVerify(t *testing.T) {
 	})
 
 	if code := deployment.shell.Run([]string{"login"}); code != exitAuthPolicy {
-		t.Fatalf("wso2 login exited %d, want the authentication class %d\nstderr:\n%s",
+		t.Fatalf("choreo login exited %d, want the authentication class %d\nstderr:\n%s",
 			code, exitAuthPolicy, deployment.errOut)
 	}
 	refusal := deployment.errOut.String()
@@ -445,7 +484,7 @@ func TestADeviceLoginWithoutARefreshTokenIsRefusedRatherThanStored(t *testing.T)
 	})
 
 	if code := deployment.shell.Run([]string{"login"}); code != exitAuthPolicy {
-		t.Fatalf("wso2 login exited %d, want the authentication class %d\nstderr:\n%s",
+		t.Fatalf("choreo login exited %d, want the authentication class %d\nstderr:\n%s",
 			code, exitAuthPolicy, deployment.errOut)
 	}
 	if !strings.Contains(deployment.errOut.String(), "offline_access") {
@@ -465,7 +504,7 @@ func TestADeviceLoginNamesTheSubjectItVerified(t *testing.T) {
 	deployment := deviceDeployment(t, pollableDevice("approve", 0))
 
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	report := deployment.out.String()
 	if !regexp.MustCompile(`(?m)^Email\s+dev@example\.test$`).MatchString(report) {
@@ -484,7 +523,7 @@ func TestADeviceLoginWorksWhereNoCompleteVerificationURIIsAdvertised(t *testing.
 	})
 
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	instructions := deployment.errOut.String()
 	if code := userCodePattern.FindString(instructions); code == "" ||
@@ -513,7 +552,7 @@ func TestADeviceLoginWithoutAnIdentityTokenStillEstablishesASession(t *testing.T
 	})
 
 	if code := deployment.shell.Run([]string{"login"}); code != exit.OK {
-		t.Fatalf("wso2 login exited %d\nstderr:\n%s", code, deployment.errOut)
+		t.Fatalf("choreo login exited %d\nstderr:\n%s", code, deployment.errOut)
 	}
 	if deployment.storedSession(t).RefreshToken == "" {
 		t.Fatal("no session was stored, so an unmeasured issuer behaviour decided the login")

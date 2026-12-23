@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -104,7 +105,7 @@ type Document struct {
 	// SchemaVersion identifies the document format.
 	SchemaVersion int `json:"schemaVersion"`
 	// DefaultContext is the name of the context commands run against. Empty
-	// when nothing is selected, which is legal: wso2 context apply adds
+	// when nothing is selected, which is legal: choreo context apply adds
 	// contexts without selecting one unless asked to.
 	DefaultContext string `json:"defaultContext,omitempty"`
 	// Contexts are the configured contexts.
@@ -141,6 +142,10 @@ type Context struct {
 	// Products are the product services reachable from this context, keyed by
 	// product namespace.
 	Products map[string]Product `json:"products,omitempty"`
+	// CloudEnvironment names the Choreo Cloud environment a Cloud context was
+	// written for, such as dev. Every login of the context reads that
+	// environment's file to record the Cloud products it has installed.
+	CloudEnvironment string `json:"cloudEnvironment,omitempty"`
 
 	// synthetic marks a context manufactured by the v1 compatibility read. It
 	// is never encodable.
@@ -155,8 +160,15 @@ type Login struct {
 	// Kind identifies how the shell obtains access: KindOAuthBrowser,
 	// KindOAuthDevice, KindClientCredentials or KindPAT.
 	Kind string `json:"kind"`
-	// Issuer is the token issuer the shell authenticates against.
+	// Issuer is the token issuer the shell authenticates against: the URL
+	// its OpenID configuration is read from, and what sessions are bound to.
 	Issuer string `json:"issuer,omitempty"`
+	// IssuerID is the issuer identifier the provider names in its OpenID
+	// configuration and its tokens, declared only when that is not Issuer
+	// itself, for a provider served from a URL that names a bare identifier
+	// such as "example-idp". Empty means the identifier is Issuer, as OpenID
+	// Connect Discovery requires.
+	IssuerID string `json:"issuerId,omitempty"`
 	// ClientID is the OAuth client this shell presents itself as.
 	ClientID string `json:"clientId,omitempty"`
 	// Tenant is the context's home tenant, when the issuer is multi-tenant.
@@ -170,6 +182,11 @@ type Login struct {
 	// ClientSecretVariable names the environment variable holding the client
 	// secret for the client-credentials kind. It is a name, never a value.
 	ClientSecretVariable string `json:"clientSecretVariable,omitempty"`
+	// ProductSessions says how a product with a session of its own at the
+	// login issuer gets it once the login session stands:
+	// ProductSessionsExchange (the default when empty) or
+	// ProductSessionsBrowser.
+	ProductSessions string `json:"productSessions,omitempty"`
 	// Product names the direct product the login authorization is run for.
 	// Written whenever the context reaches a direct product, so that adding a
 	// product which sorts earlier never moves the login from under the
@@ -217,6 +234,12 @@ type AccountAuth struct {
 	ClientSecretVariable string `json:"clientSecretVariable,omitempty"`
 	Provider             string `json:"provider,omitempty"`
 	Narrowing            string `json:"narrowing,omitempty"`
+	// IssuerID is the login block's issuerId. Schema version 3 has no such
+	// member, so it is never decoded from or encoded into one.
+	IssuerID string `json:"-"`
+	// ProductSessions is the login block's productSessions. Schema version 3
+	// has no such member.
+	ProductSessions string `json:"-"`
 	// CredentialVariable exists only on synthetic v1 contexts. Never encoded.
 	CredentialVariable string `json:"-"`
 }
@@ -235,6 +258,8 @@ func (c Context) Account() Account {
 			ClientSecretVariable: c.Login.ClientSecretVariable,
 			Provider:             c.Login.Provider,
 			Narrowing:            c.Login.Narrowing,
+			IssuerID:             c.Login.IssuerID,
+			ProductSessions:      c.Login.ProductSessions,
 			CredentialVariable:   c.credentialVariable,
 		},
 		Products:     c.Products,
@@ -255,6 +280,7 @@ func FromAccount(name string, account Account) Context {
 			Kind: account.Auth.Kind, Issuer: account.Auth.Issuer, ClientID: account.Auth.ClientID,
 			Tenant: account.Auth.Tenant, Provider: account.Auth.Provider, Narrowing: account.Auth.Narrowing,
 			ClientSecretVariable: account.Auth.ClientSecretVariable, Product: account.LoginProduct,
+			IssuerID: account.Auth.IssuerID, ProductSessions: account.Auth.ProductSessions,
 		},
 		Products: account.Products,
 	}
@@ -263,6 +289,14 @@ func FromAccount(name string, account Account) Context {
 // Synthetic reports whether this context was manufactured by the v1
 // compatibility read. A synthetic context is readable but never written back.
 func (c Context) Synthetic() bool { return c.synthetic }
+
+// WSO2Cloud reports whether the context signs in to Choreo Cloud, whose
+// identity provider is ThunderID. There a token exchange carries no
+// permission scopes, so a product descriptor's grant is set aside and each
+// product is authorized on its own at the login issuer (ADR 0022). Its
+// organization, when it records one, is the ThunderID organization unit its
+// sessions are signed in to (ADR 0024).
+func (c Context) WSO2Cloud() bool { return c.Type == TypeCloud && c.Login.Provider == ProviderThunder }
 
 // CredentialVariable is the environment variable a v1 context reads its
 // development credential from, and empty for every other context.
@@ -285,7 +319,7 @@ func Load(stateRoot string) (Document, error) {
 		return Document{}, nil
 	case err != nil:
 		return Document{}, contextProblem("contexts.document_unreadable",
-			fmt.Sprintf("the WSO2 CLI context document at %s cannot be read", Path(stateRoot)),
+			fmt.Sprintf("the Choreo CLI context document at %s cannot be read", Path(stateRoot)),
 			"Check that the file is readable, or remove it to run without a context.")
 	}
 	return Decode(data)
@@ -312,7 +346,7 @@ func Decode(data []byte) (Document, error) {
 	default:
 		return Document{}, contextProblem("contexts.schema_unsupported",
 			fmt.Sprintf("context document schema version %d is not supported by this shell", version),
-			"Update the WSO2 CLI, or run the WSO2 CLI version that manages this document.")
+			"Update the Choreo CLI, or run the Choreo CLI version that manages this document.")
 	}
 }
 
@@ -352,10 +386,55 @@ func decodeCurrent(data []byte) (Document, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Document{}, malformed("contains more than one JSON document")
 	}
+	if refusal := IssuerIDMemberRefusal(data); refusal != "" {
+		return Document{}, malformed(refusal)
+	}
 	if err := document.validate(); err != nil {
 		return Document{}, err
 	}
 	return document, nil
+}
+
+// IssuerIDMemberRefusal names the issuerId member a decoded document cannot
+// show, given the document or an input file as JSON, and is empty when there
+// is none: an empty one on a login, which decodes the same as none, and any on
+// a product grant, whose issuer has no declared identifier and where the
+// member would otherwise be ignored. Both would leave the person believing
+// they had declared something. It is exported for choreo context apply, which
+// refuses an input file with the same words before its strict decode would
+// report the grant's member as merely unknown; each reader wraps it in its
+// own problem.
+func IssuerIDMemberRefusal(data []byte) string {
+	var probe struct {
+		Contexts []struct {
+			Name  string `json:"name"`
+			Login struct {
+				IssuerID *string `json:"issuerId"`
+			} `json:"login"`
+			Products map[string]struct {
+				Grant *struct {
+					IssuerID *string `json:"issuerId"`
+				} `json:"grant"`
+			} `json:"products"`
+		} `json:"contexts"`
+	}
+	if json.Unmarshal(data, &probe) != nil {
+		// The full decode reports a document of the wrong shape.
+		return ""
+	}
+	for _, context := range probe.Contexts {
+		if declared := context.Login.IssuerID; declared != nil && *declared == "" {
+			return fmt.Sprintf("gives the context %q an empty issuer identifier (login.issuerId); leave "+
+				"the member out when the provider names its issuer URL", context.Name)
+		}
+		for _, namespace := range slices.Sorted(maps.Keys(context.Products)) {
+			if grant := context.Products[namespace].Grant; grant != nil && grant.IssuerID != nil {
+				return fmt.Sprintf("gives the %q product's grant on the context %q an issuer identifier "+
+					"(issuerId), and only the login's issuer may declare one", namespace, context.Name)
+			}
+		}
+	}
+	return ""
 }
 
 // Encode renders the document as the canonical on-disk form, YAML, refusing a
@@ -528,18 +607,18 @@ func (d Document) Migrated() (Migration, bool) {
 }
 
 func unknownContext(name string) problem.Problem {
-	return contextProblem("contexts.unknown_context",
+	return notFoundProblem("contexts.unknown_context",
 		fmt.Sprintf("no context named %q is configured", name),
-		"Run wso2 context list to see the configured contexts, then wso2 context use <name> "+
+		"Run choreo context list to see the configured contexts, then choreo context use <name> "+
 			"to select one.")
 }
 
 // noContextSelected refuses a selection on a document that has contexts and
-// selects none of them, which wso2 context apply leaves behind by design.
+// selects none of them, which choreo context apply leaves behind by design.
 func noContextSelected() problem.Problem {
 	return contextProblem("contexts.no_context_selected",
 		"no context is selected",
-		"Run wso2 context list to see the configured contexts, then wso2 context use <name> "+
+		"Run choreo context list to see the configured contexts, then choreo context use <name> "+
 			"to select one, or pass --context <name>.")
 }
 
@@ -548,10 +627,10 @@ func noContextSelected() problem.Problem {
 // recovery differs: there is no list to consult and nothing to select, so the
 // only way forward is to create a context.
 func noContextConfigured(name string) problem.Problem {
-	return contextProblem("contexts.unknown_context",
+	return notFoundProblem("contexts.unknown_context",
 		fmt.Sprintf("no context named %q is configured, and no contexts exist", name),
-		"Run wso2 context create <name> --login-product <product> --url <url>, "+
-			"wso2 context apply -f <file>, or wso2 login --url <issuer> --client-id <id> to create one.")
+		"Run choreo context create <name> --login-product <product> --url <url>, "+
+			"choreo context apply -f <file>, or choreo login --url <issuer> --client-id <id> to create one.")
 }
 
 // validate proves the document is internally consistent before any command
@@ -560,7 +639,7 @@ func (d Document) validate() error {
 	if d.SchemaVersion != SchemaVersion {
 		return contextProblem("contexts.schema_unsupported",
 			fmt.Sprintf("context document schema version %d is not supported by this shell", d.SchemaVersion),
-			"Update the WSO2 CLI, or run the WSO2 CLI version that manages this document.")
+			"Update the Choreo CLI, or run the Choreo CLI version that manages this document.")
 	}
 	seen := make(map[string]struct{}, len(d.Contexts))
 	refs := make(map[string]string, len(d.Contexts))
@@ -584,7 +663,7 @@ func (d Document) validate() error {
 				return contextProblem("contexts.document_malformed",
 					fmt.Sprintf("the contexts %q and %q declare the same credential reference, and each "+
 						"context owns its own sessions", owner, candidate.Name),
-					"Give one of them another credentialRef, then run wso2 login for it. Sessions are "+
+					"Give one of them another credentialRef, then run choreo login for it. Sessions are "+
 						"never shared between contexts.")
 			}
 			refs[ref] = candidate.Name
@@ -600,9 +679,16 @@ func (d Document) validate() error {
 }
 
 // validate proves one context is complete and consistent.
+var cloudEnvironmentName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+
 func (c Context) validate() error {
 	if err := c.Account().validate(); err != nil {
 		return err
+	}
+	if c.CloudEnvironment != "" && !cloudEnvironmentName.MatchString(c.CloudEnvironment) {
+		return contextProblem("contexts.document_malformed",
+			fmt.Sprintf("the context %q names a cloudEnvironment that is not an environment name", c.Name),
+			"Set cloudEnvironment to a lowercase name such as dev or prod-us, or remove it.")
 	}
 	// Frozen defaults (ADR 0016): an interactive context that reaches a direct
 	// product names the one its login runs for. Without it the login would
@@ -614,7 +700,7 @@ func (c Context) validate() error {
 		return contextProblem("contexts.document_malformed",
 			fmt.Sprintf("the context %q reaches a direct product and does not name its login product", c.Name),
 			"Set login.product to the product the context logs in through, or re-apply the context "+
-				"with wso2 context apply -f <file>.")
+				"with choreo context apply -f <file>.")
 	}
 	return nil
 }
@@ -628,7 +714,7 @@ func (c Context) validate() error {
 // carries specific advice of its own, which several do. See
 // CarriesDefaultDocumentRecovery.
 const DefaultDocumentRecovery = "Correct the context document (the cli/contexts.yaml file under " +
-	"the WSO2 CLI state directory; wso2 context edit opens it), or remove it to run without a context."
+	"the Choreo CLI state directory; choreo context edit opens it), or remove it to run without a context."
 
 // CarriesDefaultDocumentRecovery reports whether err offers only the generic
 // document recovery above, rather than advice specific to what was wrong.
@@ -639,8 +725,12 @@ func CarriesDefaultDocumentRecovery(err error) bool {
 
 func malformed(detail string) problem.Problem {
 	return contextProblem("contexts.document_malformed",
-		"the WSO2 CLI context document "+detail,
+		"the Choreo CLI context document "+detail,
 		DefaultDocumentRecovery)
+}
+
+func notFoundProblem(code, message, recovery string) problem.Problem {
+	return problem.New(problem.CategoryNotFound, code, message).WithRecovery(recovery)
 }
 
 func contextProblem(code, message, recovery string) problem.Problem {

@@ -19,7 +19,9 @@ package auth_test
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	keyring "github.com/zalando/go-keyring"
 
@@ -143,8 +145,8 @@ func TestAMissingGatewaySessionThatCannotBeEstablishedNamesTheProductsLogin(t *t
 			if !strings.Contains(denial.Problem.Message, contexts.GatewayKey(gatewayNamespace)) {
 				t.Errorf("the refusal %q does not name the gateway record", denial.Problem.Message)
 			}
-			if !strings.Contains(denial.Reported().Recovery, "wso2 login --only "+gatewayNamespace+" ") &&
-				!strings.Contains(denial.Reported().Recovery, "wso2 login --only "+gatewayNamespace+".") {
+			if !strings.Contains(denial.Reported().Recovery, "choreo login --only "+gatewayNamespace+" ") &&
+				!strings.Contains(denial.Reported().Recovery, "choreo login --only "+gatewayNamespace+".") {
 				t.Errorf("the recovery %q does not name the product's login", denial.Reported().Recovery)
 			}
 			if hook != nil && !strings.Contains(denial.Reported().Recovery, "--no-input") {
@@ -182,7 +184,7 @@ func TestAGatewayTheIdentityDoesNotRecordNamesTheConnectToRun(t *testing.T) {
 	_, err := broker.Acquire(gatewayRequest())
 	var denial auth.Denial
 	if !errors.As(err, &denial) || denial.Problem.Code != "auth.product_not_configured" ||
-		!strings.Contains(denial.Problem.Recovery, "wso2 context product add "+gatewayNamespace+" --url <url> --gateway <gateway-url>") {
+		!strings.Contains(denial.Problem.Recovery, "choreo context product add "+gatewayNamespace+" --url <url> --gateway <gateway-url>") {
 		t.Fatalf("got %v, want auth.product_not_configured naming the product add", err)
 	}
 }
@@ -207,7 +209,7 @@ func TestAMachineIdentityMintsTheGatewayInlineFromItsOwnClient(t *testing.T) {
 	// The management record carries the product's own credential; the
 	// gateway is minted from the identity's machine client regardless.
 	product := broker.Selection.Identity.Products[gatewayNamespace]
-	product.ClientSecretVariable = "WSO2_ZAPIM_CLIENT_SECRET"
+	product.ClientSecretVariable = "CHOREO_ZAPIM_CLIENT_SECRET"
 	broker.Selection.Identity.Products[gatewayNamespace] = product
 	broker.StateRoot = t.TempDir()
 	broker.Now = nil
@@ -226,5 +228,54 @@ func TestAMachineIdentityMintsTheGatewayInlineFromItsOwnClient(t *testing.T) {
 	var denial auth.Denial
 	if !errors.As(err, &denial) || denial.Problem.Code != "auth.product_not_configured" {
 		t.Fatalf("got %v, want auth.product_not_configured", err)
+	}
+}
+
+// A session another invocation is saving under the rotation lock is waited
+// for, not established again: the store can answer that it has none while the
+// save is in flight.
+func TestASessionBeingSavedUnderTheLockIsNotEstablishedAgain(t *testing.T) {
+	deployment := seedBrowserSession(t, fakeissuer.Options{RequireResource: true})
+	serializeKeyring(t)
+	broker := gatewayBroker(t, deployment)
+	var established atomic.Int32
+	broker.EstablishSession = func(contexts.ProductAccess) error {
+		established.Add(1)
+		return errors.New("established again")
+	}
+	ref := contexts.ProductSessionRef(sessionRef, contexts.GatewayKey(gatewayNamespace))
+	store := session.Store{StateRoot: deployment.stateRoot}
+	locked, release := make(chan struct{}), make(chan struct{})
+	saving := make(chan error, 1)
+	go func() {
+		saving <- store.WithLock(ref, func() error {
+			close(locked)
+			<-release
+			seedGatewaySession(t, deployment)
+			return nil
+		})
+	}()
+	<-locked
+	acquired := make(chan error, 1)
+	go func() {
+		_, err := broker.Acquire(gatewayRequest())
+		acquired <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-acquired:
+		t.Fatalf("acquire returned while the lock was held: %v", err)
+	default:
+	}
+	close(release)
+
+	if err := <-saving; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-acquired; err != nil {
+		t.Errorf("acquire: %v", err)
+	}
+	if got := established.Load(); got != 0 {
+		t.Errorf("the session being saved was established again %d times", got)
 	}
 }
