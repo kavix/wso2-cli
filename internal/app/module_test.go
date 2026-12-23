@@ -1127,17 +1127,17 @@ func TestProductListDoesNotReportIncompatibleModuleAsCurrent(t *testing.T) {
 		ShellRange: ">=99.0.0 <100.0.0",
 	})
 	if code := shell.Run([]string{"product", "list"}); code != exit.OK {
-		t.Fatalf("wso2 product list exited %d: %s", code, errOut)
+		t.Fatalf("choreo product list exited %d: %s", code, errOut)
 	}
 	output := out.String()
 	if strings.Contains(output, "current") {
-		t.Fatalf("wso2 product list reported an unlaunchable module as current:\n%s", output)
+		t.Fatalf("choreo product list reported an unlaunchable module as current:\n%s", output)
 	}
 	if !strings.Contains(output, "incompatible") {
-		t.Fatalf("wso2 product list did not report incompatible in update column:\n%s", output)
+		t.Fatalf("choreo product list did not report incompatible in update column:\n%s", output)
 	}
 	if !strings.Contains(output, "1 product is incompatible with this shell and cannot be launched.") {
-		t.Fatalf("wso2 product list summary did not report incompatible product:\n%s", output)
+		t.Fatalf("choreo product list summary did not report incompatible product:\n%s", output)
 	}
 }
 
@@ -1151,17 +1151,17 @@ func TestProductListReportsIncompatiblePinnedModuleAsIncompatible(t *testing.T) 
 	})
 	pinModule(t, shell, "reference", "0.1.0")
 	if code := shell.Run([]string{"product", "list"}); code != exit.OK {
-		t.Fatalf("wso2 product list exited %d: %s", code, errOut)
+		t.Fatalf("choreo product list exited %d: %s", code, errOut)
 	}
 	output := out.String()
 	if strings.Contains(output, "pinned") {
-		t.Fatalf("wso2 product list reported an unlaunchable pinned module as pinned:\n%s", output)
+		t.Fatalf("choreo product list reported an unlaunchable pinned module as pinned:\n%s", output)
 	}
 	if !strings.Contains(output, "incompatible") {
-		t.Fatalf("wso2 product list did not report incompatible in update column:\n%s", output)
+		t.Fatalf("choreo product list did not report incompatible in update column:\n%s", output)
 	}
 	if !strings.Contains(output, "1 product is incompatible with this shell and cannot be launched.") {
-		t.Fatalf("wso2 product list summary did not report incompatible product:\n%s", output)
+		t.Fatalf("choreo product list summary did not report incompatible product:\n%s", output)
 	}
 }
 
@@ -1176,14 +1176,13 @@ func TestProductListReportsIncompatibleModuleWithUpdateAvailableAsUpdate(t *test
 		ShellRange: ">=99.0.0 <100.0.0",
 	})
 	if code := shell.Run([]string{"product", "list"}); code != exit.OK {
-		t.Fatalf("wso2 product list exited %d: %s", code, errOut)
+		t.Fatalf("choreo product list exited %d: %s", code, errOut)
 	}
 	output := out.String()
 	if !strings.Contains(output, "v0.2.0 available (incompatible)") {
-		t.Fatalf("wso2 product list did not report available update with incompatible tag in update column:\n%s", output)
+		t.Fatalf("choreo product list did not report available update with incompatible tag in update column:\n%s", output)
 	}
-	if !strings.Contains(output, "1 product is incompatible with this shell and cannot be launched. Reinstall the product or update the WSO2 CLI so a compatible version is installed.") {
-		t.Fatalf("wso2 product list summary did not report incompatible product remedy:\n%s", output)
+	if !strings.Contains(output, "1 product is incompatible with this shell and cannot be launched. Run choreo product install <product> to reinstall a compatible version, or update the Choreo CLI.") {
+		t.Fatalf("choreo product list summary did not report incompatible product remedy:\n%s", output)
 	}
 }
-

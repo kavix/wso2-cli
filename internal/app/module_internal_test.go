@@ -162,15 +162,15 @@ func TestTheListSummaryNeverCallsANonCurrentModuleCurrent(t *testing.T) {
 		},
 		"an incompatible module alone": {
 			statuses: []install.Status{incompatible},
-			mustName: []string{"incompatible with this shell and cannot be launched", "Reinstall the product or update the WSO2 CLI"},
+			mustName: []string{"incompatible with this shell and cannot be launched", "Run choreo product install <product>"},
 		},
 		"an incompatible pinned module alone": {
 			statuses: []install.Status{incompatiblePinned},
-			mustName: []string{"incompatible with this shell and cannot be launched", "Reinstall the product or update the WSO2 CLI"},
+			mustName: []string{"incompatible with this shell and cannot be launched", "Run choreo product install <product>"},
 		},
 		"an incompatible module with an update available": {
 			statuses: []install.Status{incompatibleUpdatable},
-			mustName: []string{"incompatible with this shell and cannot be launched", "Reinstall the product or update the WSO2 CLI"},
+			mustName: []string{"incompatible with this shell and cannot be launched", "Run choreo product install <product>"},
 		},
 		"an incompatible module beside a current one": {
 			statuses: []install.Status{incompatible, current},

@@ -23,7 +23,7 @@ The architecture is **SDK-first hybrid**:
 
 The design does not copy kubectl's `PATH` discovery. It takes Krew's
 versioned-store and receipt ideas and adds a shell-owned store,
-digest-checked artifacts, protocol and platform gates, and a generated
+digest-checked artifacts, protocol, shell-range, and platform gates, and a generated
 catalog.
 
 The command name is chosen at build time (`CLI_NAME`, release default `choreo`).

@@ -460,7 +460,7 @@ func TestReceiptCheckCompatibility(t *testing.T) {
 		Platform:      shell.Platform,
 		Compatibility: modules.Compatibility{
 			Shell:            ">=0.1.0 <2.0.0",
-			ProtocolVersions: []int{1},
+			ProtocolVersions: []int{fixture.OldestProtocol()},
 		},
 	}
 

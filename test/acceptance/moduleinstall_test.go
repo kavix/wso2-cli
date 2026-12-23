@@ -198,7 +198,7 @@ func TestAShellOutsideDeclaredRangeIsRefusedNamingTheRangeAndShellVersion(t *tes
 	if !strings.Contains(stderr, "0.0.1") {
 		t.Errorf("the refusal does not name the shell version:\n%s", stderr)
 	}
-	if !strings.Contains(stderr, "Update the module or the WSO2 CLI so the shell version is supported.") {
+	if !strings.Contains(stderr, "Update the module or the Choreo CLI so the shell version is supported.") {
 		t.Errorf("the refusal does not carry the shell update recovery:\n%s", stderr)
 	}
 	requireCleanStore(t, stateRoot, catalogNamespace)

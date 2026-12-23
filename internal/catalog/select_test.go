@@ -252,7 +252,7 @@ func TestSelectRefusesAnIncompatibleShell(t *testing.T) {
 	if !strings.Contains(typed.Message, "0.0.1") {
 		t.Errorf("message %q does not name this shell's version", typed.Message)
 	}
-	if !strings.Contains(typed.Recovery, "Update the module or the WSO2 CLI so the shell version is supported.") {
+	if !strings.Contains(typed.Recovery, "Update the module or the Choreo CLI so the shell version is supported.") {
 		t.Errorf("recovery = %q, want recovery naming shell version support", typed.Recovery)
 	}
 }
@@ -307,11 +307,11 @@ func TestSelectRefusesMultipleIncompatibleShellRangesPinsWording(t *testing.T) {
 	if typed.Code != "modules.incompatible_shell" {
 		t.Errorf("code = %q, want modules.incompatible_shell", typed.Code)
 	}
-	expectedMsg := `no published version of the "reference" module supports this shell; the published versions require a WSO2 CLI shell matching ">=0.2.0 <2.0.0" or ">=0.1.0 <0.2.0", and this shell is 0.0.1`
+	expectedMsg := `no published version of the "reference" module supports this shell; the published versions require a Choreo CLI shell matching ">=0.2.0 <2.0.0" or ">=0.1.0 <0.2.0", and this shell is 0.0.1`
 	if typed.Message != expectedMsg {
 		t.Errorf("message = %q, want %q", typed.Message, expectedMsg)
 	}
-	if !strings.Contains(typed.Recovery, "Update the module or the WSO2 CLI so the shell version is supported.") {
+	if !strings.Contains(typed.Recovery, "Update the module or the Choreo CLI so the shell version is supported.") {
 		t.Errorf("recovery = %q, want recovery naming shell version support", typed.Recovery)
 	}
 }

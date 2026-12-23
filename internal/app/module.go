@@ -641,6 +641,8 @@ func (state moduleState) word() string {
 	switch state {
 	case stateUpdatable:
 		return "updatable"
+	case stateIncompatible, stateIncompatibleUpdatable:
+		return "incompatible"
 	case statePinned:
 		return "pinned"
 	case stateUnpublished:
@@ -727,7 +729,7 @@ func installedSummary(counts map[moduleState]int, installed int) []string {
 	}
 	if n := counts[stateIncompatible] + counts[stateIncompatibleUpdatable]; n > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"%d %s incompatible with this shell and cannot be launched. Reinstall the product or update the WSO2 CLI so a compatible version is installed.",
+			"%d %s incompatible with this shell and cannot be launched. Run choreo product install <product> to reinstall a compatible version, or update the Choreo CLI.",
 			n, pluralize(n, "product is", "products are")))
 	}
 	if n := counts[statePinned]; n > 0 {
@@ -1142,6 +1144,8 @@ func productListing(statuses []install.Status, reachable bool) productListReport
 			entry.Channel = status.Channel
 		}
 		switch {
+		case !reachable && status.Incompatible:
+			entry.State = "incompatible"
 		case !reachable && status.Pinned:
 			entry.State = "pinned"
 		case !reachable:

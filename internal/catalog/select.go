@@ -251,15 +251,15 @@ func incompatibleShell(namespace string, ranges []string, shell modules.ShellIde
 	}
 	var message string
 	if len(quoted) == 1 {
-		message = fmt.Sprintf("the %q module requires a WSO2 CLI shell matching %s, and this shell is %s",
+		message = fmt.Sprintf("the %q module requires a Choreo CLI shell matching %s, and this shell is %s",
 			namespace, quoted[0], shell.Version)
 	} else {
 		message = fmt.Sprintf("no published version of the %q module supports this shell; "+
-			"the published versions require a WSO2 CLI shell matching %s, and this shell is %s",
+			"the published versions require a Choreo CLI shell matching %s, and this shell is %s",
 			namespace, strings.Join(quoted, " or "), shell.Version)
 	}
 	return problem.New(problem.CategoryModuleTrust, "modules.incompatible_shell", message).
-		WithRecovery("Update the module or the WSO2 CLI so the shell version is supported.")
+		WithRecovery("Update the module or the Choreo CLI so the shell version is supported.")
 }
 
 func formatProtocols(versions map[int]bool) string {
