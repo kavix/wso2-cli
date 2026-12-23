@@ -47,7 +47,7 @@ func testSession() Session {
 				Namespace:     testNamespace,
 				ModuleVersion: testVersion,
 			},
-			ExecutablePath:  "/managed/store/wso2-module-reference",
+			ExecutablePath:  "/managed/store/choreo-module-reference",
 			ProtocolVersion: 1,
 		},
 		Shell:        ShellIdentity{Version: "0.0.0-dev", Platform: "test/arch"},
@@ -269,6 +269,23 @@ func TestTheModuleIsToldTheDeadlineItWillBeHeldTo(t *testing.T) {
 	sent := shellMessages(t, &toModule)
 	if got := sent[1].GetInvoke().GetPolicy().GetDeadlineMillis(); got != 4000 {
 		t.Errorf("the invocation carries deadline %dms, want 4000ms", got)
+	}
+}
+
+// A module declares how long a command needs, and no declaration is trusted
+// past MaxTimeout: the module is told the ceiling it will be held to.
+func TestADeclaredTimeoutIsHeldToTheCeiling(t *testing.T) {
+	var toModule bytes.Buffer
+	invocation := statusInvocation()
+	invocation.Timeout = 2 * time.Hour
+
+	if _, err := testSession().Run(&toModule, moduleStream(t, conformingHello(), statusResult()), invocation); err != nil {
+		t.Fatalf("a conforming exchange failed: %v", err)
+	}
+
+	sent := shellMessages(t, &toModule)
+	if got := sent[1].GetInvoke().GetPolicy().GetDeadlineMillis(); got != uint32(MaxTimeout.Milliseconds()) {
+		t.Errorf("the invocation carries deadline %dms, want the %v ceiling", got, MaxTimeout)
 	}
 }
 

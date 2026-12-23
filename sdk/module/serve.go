@@ -21,11 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
 
+	"github.com/wso2/wso2-cli/sdk/diag"
 	"github.com/wso2/wso2-cli/sdk/problem"
 	"github.com/wso2/wso2-cli/sdk/protocol"
 	"github.com/wso2/wso2-cli/sdk/protocol/contractv1"
@@ -66,6 +68,20 @@ type Context struct {
 	// records one beside the product; empty otherwise. A handler calls it
 	// with access acquired for RecordGateway.
 	GatewayEndpoint string
+	// Project is the project the selected context narrows to within the
+	// organization, empty when it names none. It is a default for a command
+	// that acts within a project, which a flag of the module's own should
+	// still be able to override. A shell older than this field sends none.
+	Project string
+	// ConsoleEndpoint is where the product's web console is served, when the
+	// context records it: a location for links a handler puts in its result,
+	// never a service to call. Empty when unknown, or from a shell older than
+	// this field; build no link then.
+	ConsoleEndpoint string
+	// OrganizationHandle is the handle that names the organization in a
+	// console's addresses (on Choreo Cloud, the login session's ouHandle).
+	// Empty when unknown, or from a shell older than this field.
+	OrganizationHandle string
 }
 
 // Request is one command invocation as the shell described it.
@@ -73,7 +89,7 @@ type Request struct {
 	// InvocationID identifies this shell invocation. A module may include it
 	// in its own diagnostics.
 	InvocationID string
-	// Command is the command path within the namespace. "wso2 reference
+	// Command is the command path within the namespace. "choreo reference
 	// status" arrives as []string{"status"}.
 	Command []string
 	// Arguments are the remaining user arguments. The shell does not parse
@@ -87,6 +103,18 @@ type Request struct {
 	// handler that needs to call a protected service asks it for access; a
 	// handler that does not, never touches it.
 	Access Broker
+	// Prompt is how a handler asks the person running the command to
+	// confirm an action that cannot be undone. The shell draws the question
+	// and decides whether anything may be asked at all; a handler whose
+	// command line carried --yes never touches it.
+	Prompt Confirmer
+	// Log is the module's diagnostic log. It writes to standard error, through
+	// the shell's redaction, only when the shell asked for diagnostics
+	// (--verbose or CHOREO_DEBUG), and discards otherwise, so a handler logs
+	// unconditionally. The handler's context carries it too, for
+	// diag.FromContext and httplog.Transport. It is never nil in a Request the
+	// SDK builds; an older shell never asks, and this one stays silent.
+	Log *slog.Logger
 }
 
 // Handler runs one product command.
@@ -146,12 +174,14 @@ func ServeStreams(ctx context.Context, in io.Reader, out io.Writer, options Opti
 
 	// The broker shares this invocation's streams, so a handler's access
 	// request travels as an ordinary contract message and the shell answers it
-	// before the terminal message is written.
+	// before the terminal message is written. A confirmation request travels
+	// the same way, through the same value, so its one mutex guarantees one
+	// exchange at a time and no handler can read another's answer.
 	broker := &streamBroker{reader: reader, writer: writer, invocationID: invocationID}
 
 	// From here every outcome is a terminal message, so the shell always has
 	// something typed to render rather than a silent exit.
-	produced, failure := runCommand(ctx, descriptor, commands, invocationID, invoke, broker)
+	produced, failure := runCommand(ctx, descriptor, commands, invocationID, invoke, broker, broker)
 	if failure != nil {
 		return writer.WriteEnvelope(&contractv1.Envelope{
 			InvocationId: invocationID,
@@ -228,6 +258,19 @@ func readInvoke(reader *protocol.Reader, invocationID string, descriptor Descrip
 	return invoke, nil
 }
 
+// diagnosticStream is where a handler's log goes: standard error, which the
+// shell captures and shows beside the result.
+var diagnosticStream io.Writer = os.Stderr
+
+// diagnostics is the handler's log for one invocation, following the shell's
+// rendering so a caller parsing JSON results can parse these lines too.
+func diagnostics(mode OutputMode) *slog.Logger {
+	if !diag.Requested(os.Getenv(diag.EnvVar)) {
+		return diag.Discard()
+	}
+	return diag.New(diagnosticStream, mode == OutputModeJSON)
+}
+
 // runCommand dispatches one invocation to its handler and returns either a
 // validated result or the problem to report.
 func runCommand(
@@ -237,6 +280,7 @@ func runCommand(
 	invocationID string,
 	invoke *contractv1.Invoke,
 	broker Broker,
+	prompt Confirmer,
 ) (result.Result, *problem.Problem) {
 	path := invoke.GetCommandPath()
 	handler := findHandler(commands, path)
@@ -244,23 +288,30 @@ func runCommand(
 		failure := problem.New(problem.CategoryUsage, descriptor.Namespace+".unknown_command",
 			fmt.Sprintf("the %q module does not implement %q", descriptor.Namespace,
 				strings.TrimSpace(descriptor.Namespace+" "+strings.Join(path, " ")))).
-			WithRecovery(fmt.Sprintf("Run wso2 %s --help to see the available commands.",
+			WithRecovery(fmt.Sprintf("Run choreo %s --help to see the available commands.",
 				descriptor.Namespace))
 		return result.Result{}, &failure
 	}
 
+	log := diagnostics(protocol.DecodeOutputMode(invoke.GetOutputMode()))
+	ctx = diag.WithLogger(ctx, log)
 	request := Request{
 		InvocationID: invocationID,
 		Command:      path,
 		Arguments:    invoke.GetArguments(),
 		OutputMode:   protocol.DecodeOutputMode(invoke.GetOutputMode()),
 		Context: Context{
-			Name:            invoke.GetContext().GetName(),
-			OrganizationID:  invoke.GetContext().GetOrganizationId(),
-			Endpoint:        invoke.GetContext().GetEndpoint(),
-			GatewayEndpoint: invoke.GetContext().GetGatewayEndpoint(),
+			Name:               invoke.GetContext().GetName(),
+			OrganizationID:     invoke.GetContext().GetOrganizationId(),
+			Endpoint:           invoke.GetContext().GetEndpoint(),
+			GatewayEndpoint:    invoke.GetContext().GetGatewayEndpoint(),
+			Project:            invoke.GetContext().GetProject(),
+			ConsoleEndpoint:    invoke.GetContext().GetConsoleEndpoint(),
+			OrganizationHandle: invoke.GetContext().GetOrganizationHandle(),
 		},
 		Access: broker,
+		Prompt: prompt,
+		Log:    log,
 	}
 
 	produced, err := call(ctx, descriptor, handler, request)

@@ -130,7 +130,7 @@ func permittedVersions(file NamespaceFile, policy Policy) ([]Version, error) {
 				return []Version{version}, nil
 			}
 		}
-		return nil, problem.New(problem.CategoryUsage, "catalog.version_not_published",
+		return nil, problem.New(problem.CategoryNotFound, "catalog.version_not_published",
 			fmt.Sprintf("the %q module publishes no version %s", file.Namespace, pinned)).
 			WithRecovery("Choose a published version.")
 	}
@@ -176,7 +176,7 @@ func permittedVersions(file NamespaceFile, policy Policy) ([]Version, error) {
 // publishedChannels names every channel the history publishes on, sorted, so a
 // refusal can tell the user what to choose instead of telling them to choose.
 // The published file already carries the answer the user would otherwise have
-// no command for: wso2 product list names each product on one channel only.
+// no command for: choreo product list names each product on one channel only.
 // Which of those names are channels at
 // all is the channels list in catalog.go.
 func publishedChannels(versions []Version) []string {
@@ -238,7 +238,7 @@ func incompatibleProtocol(namespace string, permitted []Version, shell modules.S
 		fmt.Sprintf("no published version of the %q module speaks a module-contract protocol this shell speaks; "+
 			"the published versions speak %s, and this shell speaks %s",
 			namespace, formatProtocols(published), formatVersions(shell.ProtocolVersions))).
-		WithRecovery("Update the WSO2 CLI. This shell is too old for every published version of this module.")
+		WithRecovery("Update the Choreo CLI. This shell is too old for every published version of this module.")
 }
 
 // incompatibleShell states the refusal in terms of the declared shell range and

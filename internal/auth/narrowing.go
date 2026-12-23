@@ -153,7 +153,7 @@ const narrowingRecovery = "Check the deployment's API resource registration and 
 // accept.
 const indicatorRecovery = "This deployment binds access to one named resource and will not issue " +
 	"any without being told which. Name the deployment's identity provider on this context in " +
-	"the context document (the cli/contexts.yaml file under the WSO2 CLI state directory), or " +
+	"the context document (the cli/contexts.yaml file under the Choreo CLI state directory), or " +
 	"set its derivation to " + contexts.DerivationTokenResource + " explicitly, then retry."
 
 // unknownResourceRecovery is the way back from a deployment that was told which
@@ -219,7 +219,9 @@ func (r tokenResponse) verifyNarrowing(request Request, n narrowing) (bearerFact
 	if len(effective) == 0 {
 		effective = facts.Scopes
 	}
-	if len(effective) == 0 {
+	// A module that asked for no permissions is answered exactly by a token
+	// stating none; only the audience binding below is left to prove.
+	if len(effective) == 0 && len(request.Scopes) > 0 {
 		message := fmt.Sprintf("the deployment did not state which permissions it issued for the %q "+
 			"module, so the shell cannot prove they are the ones it asked for", namespace)
 		if n.resourceBound {
@@ -279,20 +281,21 @@ func (r tokenResponse) verifyNarrowing(request Request, n narrowing) (bearerFact
 // original grant — so it has to be established again afterwards. Which login
 // re-establishes it depends on whether this is the login product: the
 // context's own session is replaced by a logout and a login, a product's own
-// session by wso2 login --only.
+// session by choreo login --only.
 func resourceBoundRecovery(scopes []string, audience, contextName, namespace string, loginProduct bool) string {
 	permissions := make([]string, 0, len(scopes))
 	for _, scope := range slices.Sorted(slices.Values(scopes)) {
 		permissions = append(permissions, "--permission "+scope)
 	}
-	reestablish := fmt.Sprintf("run wso2 login --only %s", namespace)
+	strategy := contexts.StrategySibling
 	if loginProduct {
-		reestablish = fmt.Sprintf("run wso2 logout --context %s and wso2 login --context %s", contextName, contextName)
+		strategy = contexts.StrategyDirect
 	}
+	reestablish := reestablishCommand(strategy, contextName, namespace)
 	return fmt.Sprintf("On this deployment a session carries only the permissions of roles the signed-in "+
 		"user or the client holds on the %q resource server, and this one was minted without them. "+
-		"Ask an administrator to grant one: wso2 iam role create <role> --resource-server <name> %s "+
-		"--assign-user <username>, or wso2 iam role assign <role> --user <username> when the role "+
+		"Ask an administrator to grant one: choreo iam role create <role> --resource-server <name> %s "+
+		"--assign-user <username>, or choreo iam role assign <role> --user <username> when the role "+
 		"exists. A session established before the role was granted keeps what it was minted with, so "+
 		"afterwards %s.", audience, strings.Join(permissions, " "), reestablish)
 }

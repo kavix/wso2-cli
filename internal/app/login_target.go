@@ -26,17 +26,6 @@ import (
 	"github.com/wso2/wso2-cli/sdk/problem"
 )
 
-// cloudComingSoon is what picking WSO2 Cloud says until the shell ships the
-// WSO2-published public client that lets a cloud login ask nothing (#186).
-const cloudComingSoon = "WSO2 Cloud login is coming soon. Choose another product for now."
-
-// identityServerComingSoon is what picking WSO2 Identity Server says. The
-// login itself works — it is an issuer like any other, and --issuer reaches
-// it — but no module serves an Identity Server deployment, so a context
-// created through the wizard would have nothing to reach. The wizard offers
-// what a person can finish, and says why for what it does not.
-const identityServerComingSoon = "WSO2 Identity Server login is coming soon. Choose another product for now."
-
 // resolveLoginTarget decides which context a login without --url is about,
 // asking when the flags leave it open and something may ask (#186).
 //
@@ -47,7 +36,7 @@ const identityServerComingSoon = "WSO2 Identity Server login is coming soon. Cho
 //
 // When nothing may prompt it asks nothing and changes nothing, except that a
 // --context naming no context is refused here with the flags that would create
-// it — a login is the command that creates one, so pointing at wso2 context
+// it — a login is the command that creates one, so pointing at choreo context
 // list would be advice about the wrong problem. A login with neither --context
 // nor a prompt keeps logging in to the selected context, so scripts that
 // relied on that keep working.
@@ -74,9 +63,15 @@ func (s Shell) resolveLoginTarget(flags loginFlags) (loginFlags, error) {
 		}
 		return s.askNewLoginTarget(flags)
 	}
-	// WSO2_CONTEXT is a selection the user made, just not on this command
+	// CHOREO_CONTEXT is a selection the user made, just not on this command
 	// line, so it is honoured the way the selection that follows honours it.
-	if !may || os.Getenv("WSO2_CONTEXT") != "" {
+	if os.Getenv("CHOREO_CONTEXT") != "" {
+		return flags, nil
+	}
+	if os.Getenv(CloudEnvVar) != "" {
+		return s.loginCloud(flags, root, document)
+	}
+	if !may {
 		return flags, nil
 	}
 	if len(document.Contexts) == 0 {
@@ -97,6 +92,13 @@ func (s Shell) resolveLoginTarget(flags loginFlags) (loginFlags, error) {
 		return s.askNewLoginTarget(flags)
 	}
 
+	flags.contextName, err = s.chooseContext(document)
+	return flags, err
+}
+
+// chooseContext asks which of the document's contexts to act on, offering
+// the selected one first.
+func (s Shell) chooseContext(document contexts.Document) (string, error) {
 	options := make([]wizard.Option, len(document.Contexts))
 	fallback := 0
 	for index, candidate := range document.Contexts {
@@ -106,12 +108,11 @@ func (s Shell) resolveLoginTarget(flags loginFlags) (loginFlags, error) {
 			fallback = index
 		}
 	}
-	choice, err = s.choose("Context:", options, fallback)
+	picked, err := s.choose("Context:", options, fallback)
 	if err != nil {
-		return flags, err
+		return "", err
 	}
-	flags.contextName = document.Contexts[choice].Name
-	return flags, nil
+	return document.Contexts[picked].Name, nil
 }
 
 // askNewLoginTarget sets up a new context with the create wizard and returns
@@ -119,7 +120,7 @@ func (s Shell) resolveLoginTarget(flags loginFlags) (loginFlags, error) {
 // login is about to.
 func (s Shell) askNewLoginTarget(flags loginFlags) (loginFlags, error) {
 	answers, err := s.setUpContext(flags.command, flags.contextName,
-		contextCreateFlags{noInput: flags.noInput}, true, false)
+		contextCreateFlags{noInput: flags.noInput, device: flags.device}, true, false)
 	if err != nil {
 		return flags, err
 	}
@@ -142,6 +143,6 @@ var errNoLoginNeeded = errors.New("the new context needs no login")
 func missingLoginContext(name string) problem.Problem {
 	return problem.New(problem.CategoryUsage, "shell.missing_required_flag",
 		fmt.Sprintf("no context named %q exists, and creating it takes --url and --client-id", name)).
-		WithRecovery(fmt.Sprintf("Run wso2 login --context %s --url <issuer> --client-id <id> "+
-			"to create it, or name an existing context (wso2 context list).", name))
+		WithRecovery(fmt.Sprintf("Run choreo login --context %s --url <issuer> --client-id <id> "+
+			"to create it, or name an existing context (choreo context list).", name))
 }

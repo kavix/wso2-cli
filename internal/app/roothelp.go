@@ -33,12 +33,23 @@ import (
 // a command added without being named here is still listed, under Other.
 var coreCommands = map[string]bool{
 	"context": true, "login": true, "logout": true,
-	"org": true, "product": true, "whoami": true,
+	"github": true, "org": true, "product": true, "project": true, "skill": true, "whoami": true,
 }
 
 // minimumNamePadding is the narrowest name column the root page renders, the
 // width Cobra pads a command name to and the one the page has always had.
 const minimumNamePadding = 11
+
+// startHere opens the root page with the three commands a new machine runs,
+// in order, before the sections that list everything. A reader who wants to
+// get somewhere does not have to work the order out from the command list;
+// a reader who knows it scrolls past three lines.
+const startHere = `
+Start here
+   choreo login                         Log in to the selected context.
+   choreo product install <product>     Install a product's commands.
+   choreo <product> status              Check the product is reachable and what to run first.
+`
 
 // helpRow is one line of a root page section: a command or product name and
 // what it does. A row with no name is a sentence standing in for an empty
@@ -65,7 +76,7 @@ type helpProduct struct {
 // knew of it or not.
 //
 // Nothing is launched and nothing reaches the network. An installed product is
-// read from the same receipts wso2 version reports from, and a store that
+// read from the same receipts choreo version reports from, and a store that
 // cannot be read costs the page its marks, never the page: a broken state root
 // must not take help with it.
 func (s Shell) rootHelp(root *cobra.Command) (sections, footer string) {
@@ -80,6 +91,7 @@ func (s Shell) rootHelp(root *cobra.Command) (sections, footer string) {
 		}
 	}
 	var page strings.Builder
+	fmt.Fprint(&page, startHere)
 	for _, section := range []struct {
 		title string
 		rows  []helpRow
@@ -114,6 +126,12 @@ func shellCommandRows(root *cobra.Command) (core, other []helpRow) {
 	return core, other
 }
 
+// inventoryUnreadWarning is what every help form says when the installed
+// products could not be read: the table page as its closing line, the JSON
+// document as a warning. Without it a page lists every released product as
+// though it could be run.
+const inventoryUnreadWarning = "The installed products could not be read, so none is marked."
+
 // productRows renders the product section and the lines that close the page,
 // which say how to reach what the section lists.
 func productRows(products []helpProduct, inventoryRead bool) ([]helpRow, string) {
@@ -125,10 +143,10 @@ func productRows(products []helpProduct, inventoryRead bool) ([]helpRow, string)
 		for _, entry := range products {
 			rows = append(rows, helpRow{name: entry.namespace, summary: entry.summary})
 		}
-		return rows, "The installed products could not be read, so none is marked.\n"
+		return rows, inventoryUnreadWarning + "\n"
 	}
 	if len(products) == 0 {
-		return []helpRow{{summary: "No products are installed. Run wso2 product list to see what can be."}}, ""
+		return []helpRow{{summary: "No products are installed. Run choreo product list to see what can be."}}, ""
 	}
 
 	rows := make([]helpRow, 0, len(products))
@@ -145,10 +163,10 @@ func productRows(products []helpProduct, inventoryRead bool) ([]helpRow, string)
 	}
 	var closing strings.Builder
 	if anyInstalled {
-		fmt.Fprintln(&closing, "Run wso2 <product> --help to see an installed product's commands.")
+		fmt.Fprintln(&closing, "Run choreo <product> --help to see an installed product's commands.")
 	}
 	if anyMissing {
-		fmt.Fprintln(&closing, "Run wso2 product install <product> to install one marked not installed.")
+		fmt.Fprintln(&closing, "Run choreo product install <product> to install one marked not installed.")
 	}
 	return rows, closing.String()
 }
@@ -157,7 +175,7 @@ func productRows(products []helpProduct, inventoryRead bool) ([]helpRow, string)
 // namespace, and whether the installed inventory could be read at all.
 //
 // A product the release's catalog copy knows is listed only when the copy
-// knows a stable version of it, because that is the channel wso2 product
+// knows a stable version of it, because that is the channel choreo product
 // install selects: help never advertises a product install would then fail to
 // find. It is named by its title, and an installed product the copy does not
 // know by its declared command tree. Both arrive from outside the shell, so

@@ -4,7 +4,7 @@
 **Related:** [Building a product module](../guides/build-module-quickstart.md),
 [module manifest](module-manifest.md),
 [troubleshooting a module](../guides/troubleshoot-module.md)
-**Last reviewed:** 2026-09-10
+**Last reviewed:** 2026-11-02
 
 What a command handler receives, and what it may return. A module imports the
 public `github.com/wso2/wso2-cli/sdk/...` packages and never a shell `internal/`
@@ -62,7 +62,7 @@ type Command struct {
 }
 ```
 
-`Path` is the command path within the namespace, so `ws apim status` binds as
+`Path` is the command path within the namespace, so `choreo apim status` binds as
 `[]string{"status"}`; the namespace itself is not an element. Matching is exact
 slice equality, with no prefix matching and no aliases. An empty path is the
 namespace's own default command. A
@@ -86,8 +86,34 @@ flags, each flag's shorthand and description, and whether a flag carries a
 value. Groups that bind no handler are declared too, because the shell has to
 parse a path through them. Nothing is hand-written and there is no second schema.
 
+Two more things reach the declaration from the same tree, because the shell's
+help pages show them with no module launched. What follows the name in a
+command's `Use` is declared as its `arguments` and shown on its usage line:
+write the positional arguments in angle brackets (`Use: "deploy <api-id>"`),
+so a reader sees what to type before a run refuses. A command's `Example` is carried
+verbatim: write one runnable line per command, placeholders in angle brackets
+(`choreo apim api create -f <file> --project <id>`); on a group, the two or
+three lines a user most often wants beneath it; on the root, the line to run
+once the product is set up, which the shell names as the next step. A flag
+marked with `cobra.MarkFlagRequired` is declared `required`: the shell marks
+it on the command's page, and `cobratree` refuses an invocation without it
+with `module.flag_required`, naming the flag and the command's example, before
+the handler runs. For a flag that takes an id, say in its usage which command
+lists the ids, and when a handler refuses a left-out positional id, name that
+list command first in the recovery (`Run choreo apim api list to see the ids,
+then choreo apim api deploy <api-id> --gateway-id <gateway-id>.`), so `next`
+leads with it. A flag's default (pflag's `DefValue`, with `false`, `0`, `[]`
+and the empty string left out) is declared too.
+
+`cobratree.ResultFields(command, names...)` declares the JSON members a
+command's result carries, in order (`"count", "rows", "next"` for a listing,
+whose rows are the one member `rows`). The shell shows them in `choreo help
+--output json`, so an agent knows what a command answers before running it.
+It describes and never enforces: the result the handler returns is what is
+rendered.
+
 The shell asks for that declaration by running the executable once, at install
-time, with `WSO2_MODULE_COMMAND_TREE` set to a file to write. `module.Serve`
+time, with `CHOREO_MODULE_COMMAND_TREE` set to a file to write. `module.Serve`
 answers it and exits without opening the protocol. The request arrives in the
 environment rather than as a flag because a module parses its own arguments
 before the SDK sees them, and the answer is a file rather than a stream because
@@ -97,6 +123,28 @@ tree, which is a supported state.
 
 See [ADR 0013](../adr/0013-a-command-tree-is-parsed-only-from-the-local-receipt.md)
 for why the shell parses only from the local receipt and never from the catalog.
+
+#### A command that waits on its product
+
+The shell waits 30 seconds for a command's answer, counting only the module's
+own time, and then stops the module. A command that follows a build or a
+deployment until it finishes declares how long it needs instead:
+
+```go
+cobratree.WithTimeout(buildRunCommand, 15*time.Minute)
+```
+
+The value is rounded up to a whole second and carried in the declared tree as
+the command's `timeoutSeconds`, so it takes effect when the module is
+installed, and the shell reads it from the receipt like the rest of the tree.
+The shell holds every declaration to a ceiling of 30 minutes and tells the
+module the deadline it is held to in the invocation's policy. A command that
+declares nothing keeps the default.
+
+A module should stop waiting on its own before that deadline, with a result or
+a problem of its own, rather than be stopped mid-wait: a module that is stopped
+answers nothing, and the user sees a process failure instead of what the
+command knew.
 
 ## What a handler receives
 
@@ -112,6 +160,7 @@ type Request struct {
 	OutputMode   OutputMode
 	Context      Context
 	Access       Broker
+	Prompt       Confirmer
 }
 ```
 
@@ -127,6 +176,12 @@ same order.
 `InvocationID` identifies this invocation and may appear in a module's own
 diagnostics.
 
+`Access` is the shell's authentication broker and `Prompt` is its prompt, the
+one question a module may put to the person running the command. Both are
+interfaces, so a handler can be tested against a stub. [Asking for
+access](#asking-for-access) and [Asking for confirmation](#asking-for-confirmation)
+describe each.
+
 ### `module.Context`
 
 ```go
@@ -134,7 +189,10 @@ type Context struct {
 	Name            string
 	OrganizationID  string
 	Endpoint        string
-	GatewayEndpoint string
+	GatewayEndpoint    string
+	Project            string
+	ConsoleEndpoint    string
+	OrganizationHandle string
 }
 ```
 
@@ -143,7 +201,22 @@ call, never that the module may: access still comes from the broker.
 `GatewayEndpoint` is the product's gateway URL when the context records one
 beside the product, and empty otherwise; a handler calls it with access asked
 for as `module.RecordGateway`. `OrganizationID` is empty when no context is
-selected.
+selected. `Project` is the project the context narrows to, set with
+`choreo context create --project` or a context file's `project`, and empty when it
+names none. It is a default for a command that acts within a project: let a
+flag of the module's own override it. A shell older than the field sends none,
+so a module still needs that flag. In tests, set `testkit.Invocation.Context`.
+
+`ConsoleEndpoint` is where the product's web console is served, and
+`OrganizationHandle` is the handle that names the organization in a console's
+addresses (on Choreo Cloud, the login session's `ouHandle`, such as
+`tooling-team`, not the organization's id). Both are locations for links a
+handler puts in its result, never a service to call or a permission. Either is
+empty when it is not known: on a context that is not Choreo Cloud, before a login
+has read the environment's console list, or from a shell older than the field.
+Build no link then, and leave the result's link field out rather than empty.
+A link names the console's own page path below `ConsoleEndpoint`, for example
+`<ConsoleEndpoint>/organizations/<OrganizationHandle>/projects/<project>`.
 
 ### What a request deliberately does not carry
 
@@ -154,11 +227,13 @@ and cannot refresh or broaden it.
 ### What the process environment carries
 
 The shell launches a module with an environment built from nothing and adds
-three things back: `WSO2_CA_FILE`, the PEM file of certificates the shell
+three things back: `CHOREO_CA_FILE`, the PEM file of certificates the shell
 trusts beside the system roots, which a module's own HTTP client must honour
-since the shell's trust does not reach a separate process; `WSO2_NO_INPUT=1`
-when `--no-input` or the `WSO2_NO_INPUT` variable asked that nothing prompt or
-open a browser; and every variable named `WSO2_<NAMESPACE>_*` for the module's
+since the shell's trust does not reach a separate process; `CHOREO_NO_INPUT=1`
+when `--no-input` or the `CHOREO_NO_INPUT` variable asked that nothing prompt or
+open a browser, which a module reads only to skip work it would otherwise
+wait on, since the shell itself refuses a confirmation under it; and every
+variable named `CHOREO_<NAMESPACE>_*` for the module's
 own namespace, upper-cased. That prefix is how a secret the broker cannot
 supply, an administrator password for a one-time bootstrap, reaches a module
 that cannot prompt: the command takes the variable's name as a flag and reads
@@ -220,10 +295,65 @@ and asks for each once.
 The token is opaque. Do not parse it, log it, persist it, or pass it in
 command-line arguments. `ExpiresAt` lets a module fail early; the audience
 enforces expiry regardless. The one command that returns a token as its result
-is one whose whole purpose is to hand it over (`ws apim api get-token`), and it
+is one whose whole purpose is to hand it over (`choreo apim api get-token`), and it
 says on standard error that the token is stored nowhere.
 
 A denial arrives as a typed problem and should be returned unchanged.
+
+## Asking for confirmation
+
+```go
+type ConfirmRequest struct {
+	Question string
+}
+
+Confirm(ctx context.Context, request ConfirmRequest) error
+```
+
+A command that deletes something asks before it acts, and a module cannot
+draw the question itself: it has no terminal, and standard output carries
+protocol frames. `request.Prompt.Confirm` sends the question to the shell,
+which asks it the way it asks for its own `choreo product remove`, on standard
+error, as a form at a terminal and as a `[y/N]` line prompt elsewhere, and
+answers. The module writes the question, because it alone knows what it is
+about to delete: say what will go, and that it cannot be undone, and end with
+a question mark, since the shell adds the yes/no hint.
+
+`Confirm` returns `nil` when the person answered yes. Otherwise it returns a
+typed problem of the shell's, which a handler returns unchanged, exactly as it
+returns an access denial:
+
+- `shell.cancelled` (`usage`, exit 64) when they answered no, or cancelled the
+  question;
+- `shell.non_interactive` (`usage`, exit 64) when nothing could be asked
+  because `--no-input`, `CHOREO_NO_INPUT`, or a standard input that is not a
+  terminal forbade it: the same refusal `choreo product remove` gives, with the
+  command as the user typed it as its subject, and a recovery naming `--yes`
+  beside the one control that fired;
+- `rpc.blank_question` (`module_process`) when the question was blank. The
+  shell asks nobody: drawn, it would be a bare `[y/N]` whose yes confirms an
+  action the person was never told about.
+
+Ask before anything is read or called, so a refused run calls nothing. A
+command gets a `--yes` flag of its own, and when it is set the handler does
+not call `Confirm` at all: the flag is how a script answers, and the shell's
+refusal names it because every destructive command in the command guideline
+takes it. A command that was asked and refused never acts.
+
+```go
+if !flags.yes {
+	if err := request.Prompt.Confirm(ctx, module.ConfirmRequest{
+		Question: "Delete the API " + apiID + " and every deployment of it? This cannot be undone.",
+	}); err != nil {
+		return result.Result{}, err
+	}
+}
+```
+
+The request exists from module-contract protocol version 3, which is the
+version this SDK declares; a shell that speaks only version 2 refuses to
+install a module built against it rather than failing on its first delete.
+See [ADR 0021](../adr/0021-a-shell-drawn-confirmation-in-the-module-contract.md).
 
 ## Returning a result
 
@@ -261,8 +391,12 @@ reads, falling back to the name when empty. Build a result with `result.New` and
 `With`, which do not mutate the receiver.
 
 By convention the last field is named `next` and says what a user most likely
-runs next; the shell renders it as a trailing line under the table. The
-generated module follows the convention and its generated test checks it.
+runs next; the shell renders it as a trailing line under the table, and in
+JSON as `next`, the list of the `choreo` commands the sentence names, in order
+and at most three, so a script runs them rather than parsing prose. Build the
+sentence from the real ids in the result (`Run choreo apim api deploy <the id
+just created> --gateway-id <gateway-id>.`), and it becomes a line to paste.
+The generated module follows the convention and its generated test checks it.
 
 A value that spans lines, such as an API's answer or a document, is not a
 column either: the shell renders it under its label as a block after the
@@ -290,7 +424,7 @@ report := result.New("iam.resourceServers/v1").
 for _, server := range found {
 	report = report.WithRow(server.Name, server.Identifier)
 }
-return report.With("next", "Next", "Record one with ws context product add."), nil
+return report.With("next", "Next", "Record one with choreo context product add."), nil
 ```
 
 The columns are declared once rather than restated by every row, which is what
@@ -341,13 +475,16 @@ returned fails `Validate`.
 Returning a `Problem` is how a handler avoids `handler_failed` and gets a
 category and code of its own choosing.
 
-### The five categories, and the exit codes they map to
+### The eight categories, and the exit codes they map to
 
 | Category | Value | Exit code | Covers |
 | --- | --- | --- | --- |
 | `CategoryUsage` | `usage` | 64 | Invalid arguments, flags, or configuration |
+| `CategoryNotFound` | `not_found` | 66 | A named resource that does not exist |
+| `CategoryUnreachable` | `unreachable` | 68 | A product service or host that gave no answer |
 | `CategoryModuleTrust` | `module_trust` | 69 | Module integrity or compatibility failures |
 | `CategoryModuleProcess` | `module_process` | 70 | Protocol or module process failures |
+| `CategoryConflict` | `conflict` | 73 | A resource that already exists or refuses the change |
 | `CategoryProductService` | `product_service` | 75 | Failures reported by a product service |
 | `CategoryAuthPolicy` | `auth_policy` | 77 | Authentication and broker policy failures |
 
@@ -357,7 +494,11 @@ an unclassified failure is never mistaken for success.
 Choosing the category is the module author's one exit-code decision, and it is
 made by naming the class of failure rather than by picking a number. A product
 API that answered with an error is `product_service`; a user who typed the wrong
-flag is `usage`.
+flag is `usage`; an id the product does not hold is `not_found`, a name it
+already holds is `conflict`, and a deployment that gave no answer is
+`unreachable`. Those three need a shell that knows them (ADR 0023): an older
+shell reports them as 70, so a module that sends them should raise its minimum
+shell version.
 
 ## Testing a handler
 
@@ -389,12 +530,31 @@ Leaving `Invocation.Access` nil denies every request with
 given fails loudly rather than silently. Nothing here needs a real account
 provider.
 
+A confirmation is scripted the same way, through `Invocation.Confirm`, a
+`*testkit.Confirmation`:
+
+```go
+type Confirmation struct {
+	Refuse *problem.Problem
+}
+```
+
+A zero `Confirmation` answers yes. `Refuse` answers with that problem instead:
+`testkit.Declined` is what the shell sends for a no at the prompt, and
+`testkit.NonInteractive(commandLine)` is what it sends where nothing may be
+asked, `shell.non_interactive` with that command line as its subject. Leaving
+`Invocation.Confirm` nil refuses every request with
+`testkit.confirmation_not_scripted`, so a handler about to delete something
+has to be told yes deliberately. The four paths a delete command has, a yes,
+a no, `--yes`, and a run that may not ask, are each one invocation.
+
 ```go
 type Outcome struct {
 	Hello          *contractv1.Hello
 	Result         *result.Result
 	Problem        *problem.Problem
 	AccessRequests []module.AccessRequest
+	Confirmations  []module.ConfirmRequest
 	Err            error
 }
 ```

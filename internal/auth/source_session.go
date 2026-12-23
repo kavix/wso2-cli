@@ -51,7 +51,7 @@ type sessionSource struct {
 	// namespace is the record asking, named in refusals: the module's
 	// namespace, or the product's gateway key.
 	namespace string
-	// product is the module's namespace, the one wso2 login --only is
+	// product is the module's namespace, the one choreo login --only is
 	// narrowed to in a recovery: it establishes every record of the product.
 	product string
 	// ref is the secure-store entry this product's session lives under: the
@@ -59,6 +59,10 @@ type sessionSource struct {
 	ref string
 	// issuer and clientID are where and as whom the session is renewed.
 	issuer, clientID string
+	// issuerID is the issuer identifier the login declares the provider at
+	// issuer names, empty when it names issuer itself. Discovery is held to
+	// it; the stored session stays bound to issuer.
+	issuerID string
 	// audience is the concrete audience the identity registers for this
 	// namespace, and the one an issued token is proved to be bound to.
 	audience string
@@ -78,7 +82,7 @@ type sessionSource struct {
 	client *http.Client
 	// establish obtains the session when none is stored, or again when the
 	// issuer will not renew the stored one to what a request asks for. nil for
-	// the login session, which only wso2 login establishes.
+	// the login session, which only choreo login establishes.
 	establish func() error
 	// contextName is the context this access is brokered for, named in the
 	// resource-bound recovery as the one to log out of and back into.
@@ -113,7 +117,8 @@ func (s sessionSource) mint(request Request, now time.Time) (Grant, error) {
 	if err := s.ensureSession(); err != nil {
 		return Grant{}, err
 	}
-	granted, err := s.mintUnderLock(request, now)
+	asked := request
+	granted, request, err := s.mintUnderLock(asked, now)
 	var again reauthorize
 	if !errors.As(err, &again) {
 		return granted, err
@@ -126,15 +131,91 @@ func (s sessionSource) mint(request Request, now time.Time) (Grant, error) {
 	if err := s.establish(); err != nil {
 		return Grant{}, s.orRenewalNeedsBrowser(request, err)
 	}
-	granted, err = s.mintUnderLock(request, now)
+	granted, request, err = s.mintUnderLock(asked, now)
 	if errors.As(err, &again) {
 		return Grant{}, s.notAuthorizedForProduct(request)
 	}
 	return granted, err
 }
 
+// withinGrant holds a request on a resource-bound session to what the
+// sign-in was granted, before any call to the issuer. A scope the sign-in
+// asked for and was not granted is refused by name, since only an
+// administrator giving the user a role can bring it, and signing in again
+// before that cannot; a request that named no scope is narrowed to what was
+// granted. A scope the record does not carry was refused before this, by
+// checkProduct.
+//
+// It applies to a session established for this product's own resource and
+// scopes, and only once the session says what it was granted; an older one is
+// renewed and proved as before.
+func (s sessionSource) withinGrant(request Request) (Request, error) {
+	if !s.resourceBound || (s.strategy != contexts.StrategyDirect && s.strategy != contexts.StrategySibling) {
+		return request, nil
+	}
+	stored, err := s.sessions.Load(s.ref)
+	if err != nil || stored.Granted == nil || !scopeSetsEqual(stored.Scopes, s.scopes) {
+		// A record changed since the sign-in is authorized afresh by renew,
+		// which asks for its new scopes; what this sign-in was granted says
+		// nothing about those.
+		return request, nil
+	}
+	if request.recordScopes {
+		var held []string
+		for _, scope := range request.Scopes {
+			if slices.Contains(stored.Granted, scope) {
+				held = append(held, scope)
+			}
+		}
+		if len(held) > 0 {
+			request.Scopes = held
+			return request, nil
+		}
+	}
+	if withheld := scopesOutside(request.Scopes, stored.Granted); len(withheld) > 0 {
+		return request, denial("auth.scope_not_granted",
+			fmt.Sprintf("the %q module needs %s, which the login asked for and the identity provider did "+
+				"not grant, because this user's roles do not carry it", s.namespace, scopeList(withheld)),
+			fmt.Sprintf("Ask an administrator of %s to give this user a role that carries %s on %q. "+
+				"Logging in again will not add it until then; afterwards, %s.",
+				s.issuer, scopeList(withheld), s.audience, s.reestablish()))
+	}
+	return request, nil
+}
+
+// reestablish is the command that authorizes this session afresh.
+func (s sessionSource) reestablish() string {
+	return reestablishCommand(s.strategy, s.contextName, s.product)
+}
+
+// reestablishCommand is the command that authorizes a product's session
+// afresh: the product's own login, or, for the session the login product
+// shares with the login, a logout and a login.
+func reestablishCommand(strategy, contextName, product string) string {
+	// The platform session is established by the first project command after
+	// a login, which ends it.
+	if product == contexts.PlatformKey {
+		return fmt.Sprintf("run choreo login --context %s, then the project command again", contextName)
+	}
+	if strategy == contexts.StrategyDirect {
+		return fmt.Sprintf("run choreo logout --context %s and choreo login --context %s", contextName, contextName)
+	}
+	return fmt.Sprintf("run choreo login --only %s --context %s", product, contextName)
+}
+
+// scopesOutside are the scopes in requested that held does not carry.
+func scopesOutside(requested, held []string) []string {
+	var outside []string
+	for _, scope := range requested {
+		if !slices.Contains(held, scope) {
+			outside = append(outside, scope)
+		}
+	}
+	return outside
+}
+
 // notAuthorizedForProduct is the refusal for a product whose issuer signed
-// the user in again and still issued none of the permissions asked for.
+// the user in again and still did not issue all the permissions asked for.
 //
 // It replaces the narrowing refusal at this point because the narrowing is
 // no longer the news: the issuer was given every chance to grant the
@@ -144,12 +225,12 @@ func (s sessionSource) mint(request Request, now time.Time) (Grant, error) {
 // token reaches it.
 func (s sessionSource) notAuthorizedForProduct(request Request) error {
 	recovery := fmt.Sprintf("Ask an administrator of %s to map this user's group to a role that carries %s, "+
-		"then run wso2 login --only %s.", s.issuer, scopeList(request.Scopes), s.product)
+		"then run choreo login --only %s.", s.issuer, scopeList(request.Scopes), s.product)
 	if s.resourceBound {
 		recovery = s.narrowing(request).recovery
 	}
 	return denial("auth.narrowing_unavailable",
-		fmt.Sprintf("the %q product's identity provider signed this user in again but issued none of "+
+		fmt.Sprintf("the %q product's identity provider signed this user in again but did not issue all of "+
 			"the permissions the module asked for (%s), so the user is not authorized for the product",
 			s.namespace, scopeList(request.Scopes)),
 		recovery)
@@ -192,10 +273,10 @@ func (s sessionSource) orRenewalNeedsBrowser(request Request, err error) error {
 	if !errors.As(err, &unavailable) {
 		return err
 	}
-	recovery := fmt.Sprintf("Run wso2 login --only %s where a browser can open. If that login still "+
+	recovery := fmt.Sprintf("Run %s where a browser can open. If that login still "+
 		"cannot serve this command, this user's groups map to no role at %s that carries %s and an "+
 		"administrator has to grant one; logging in again will not change that.",
-		s.product, s.issuer, scopeList(request.Scopes))
+		s.productLogin(), s.issuer, scopeList(request.Scopes))
 	refusal := denial("auth.reauthorization_required",
 		fmt.Sprintf("the %q product has a session under this context, but the identity provider "+
 			"would not renew it to the permissions the module asked for (%s), and authorizing the "+
@@ -220,15 +301,32 @@ func (s sessionSource) orSessionRequired(err error) error {
 		return err
 	}
 	refusal := SessionRequired(s.namespace, s.product)
-	refusal.Guidance = fmt.Sprintf("Run wso2 login --only %s before this command; %s asked that no "+
-		"browser open.", s.product, unavailable.Control)
+	refusal.Guidance = fmt.Sprintf("Run %s before this command; %s asked that no "+
+		"browser open.", s.productLogin(), unavailable.Control)
 	return refusal
 }
 
+// productLogin is the login that authorizes this product's session: its own,
+// or for the platform session, which no context records and so no --only can
+// name, the full login that ends it for the next command to establish.
+func (s sessionSource) productLogin() string {
+	if s.product == contexts.PlatformKey {
+		return "choreo login --context " + s.contextName
+	}
+	return "choreo login --only " + s.product
+}
+
 // mintUnderLock derives access under the session's rotation lock.
-func (s sessionSource) mintUnderLock(request Request, now time.Time) (Grant, error) {
+func (s sessionSource) mintUnderLock(asked Request, now time.Time) (Grant, Request, error) {
 	var granted Grant
+	request := asked
 	err := s.sessions.WithLock(s.ref, func() error {
+		// The grant is read under the lock, so a sign-in that replaced the
+		// session while this waited decides what the request is held to.
+		var err error
+		if request, err = s.withinGrant(asked); err != nil {
+			return err
+		}
 		issued, err := s.derive(request, now)
 		if err != nil {
 			return err
@@ -237,20 +335,35 @@ func (s sessionSource) mintUnderLock(request Request, now time.Time) (Grant, err
 		return nil
 	})
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, request, err
 	}
-	return granted, nil
+	return granted, request, nil
 }
 
 // ensureSession establishes the product's own session when it is absent,
-// before the rotation lock is taken: a browser round trip must not hold the
-// lock other invocations wait on.
+// outside the rotation lock: a browser round trip must not hold the lock other
+// invocations wait on.
 func (s sessionSource) ensureSession() error {
 	if s.establish == nil {
 		return nil
 	}
 	_, err := s.sessions.Load(s.ref)
 	if err == nil || !isLoginRequired(err) {
+		return err
+	}
+	// Another invocation may be saving the session under the lock, and a
+	// read in the middle of that save finds none. It is read again once the
+	// lock is free, and established only when it is still missing.
+	missing := false
+	err = s.sessions.WithLock(s.ref, func() error {
+		_, err := s.sessions.Load(s.ref)
+		missing = isLoginRequired(err)
+		if missing {
+			return nil
+		}
+		return err
+	})
+	if err != nil || !missing {
 		return err
 	}
 	return s.orSessionRequired(s.establish())
@@ -285,10 +398,25 @@ func (s sessionSource) derive(request Request, now time.Time) (Grant, error) {
 	return Grant{Token: issued.AccessToken, ExpiresAt: issued.expiry(facts, now)}, nil
 }
 
-// orReauthorize turns a refusal to narrow into a request to authorize the
-// product again, when this source has a way to. Every other refusal, and a
-// narrowing refusal for the login session, passes through unchanged.
+// sessionDrifted is renew's refusal for a stored session established for
+// another client, resource or scope set than the record now names. A record
+// changes under every stored session when a release adds a scope to it, as the
+// platform record's did.
+type sessionDrifted struct{ refusal Denial }
+
+func (d sessionDrifted) Error() string { return d.refusal.Error() }
+func (d sessionDrifted) Unwrap() error { return d.refusal }
+
+// orReauthorize turns a refusal to narrow, or a session established for
+// another record, into a request to authorize the product again, when this
+// source has a way to: the session is not presented, and the product is
+// authorized for the record as it is now. Every other refusal, and either
+// refusal for the login session, passes through unchanged.
 func (s sessionSource) orReauthorize(err error) error {
+	var drifted sessionDrifted
+	if s.establish != nil && errors.As(err, &drifted) {
+		return reauthorize{refusal: drifted.refusal}
+	}
 	var refused Denial
 	if s.establish != nil && errors.As(err, &refused) && refused.Problem.Code == "auth.narrowing_unavailable" {
 		return reauthorize{refusal: err}
@@ -363,17 +491,17 @@ func (s sessionSource) renew(ctx context.Context, scopes []string, now time.Time
 		return tokenResponse{}, denial("auth.session_issuer_mismatch",
 			fmt.Sprintf("the stored session for the %q product was established against a different "+
 				"identity provider than the context now names", s.namespace),
-			fmt.Sprintf("Run wso2 login --only %s to authorize this product against the issuer this "+
-				"context names, or wso2 login to authorize every product.", s.product))
+			fmt.Sprintf("Run choreo login --only %s to authorize this product against the issuer this "+
+				"context names, or choreo login to authorize every product.", s.product))
 	}
 	if !stored.Bound && s.resource != "" {
 		// Written by a shell that did not record which resource a session is
 		// bound to. Presenting it for this resource-bound record could hand
 		// over a session authorized for another, so it is not guessed at.
 		return tokenResponse{}, denial("auth.login_required",
-			fmt.Sprintf("the stored session for the %q product was saved by an earlier WSO2 CLI that did "+
+			fmt.Sprintf("the stored session for the %q product was saved by an earlier Choreo CLI that did "+
 				"not record which resource it is bound to", s.namespace),
-			fmt.Sprintf("Run wso2 login --context %s to establish it again.", s.contextName))
+			fmt.Sprintf("Run choreo login --context %s to establish it again.", s.contextName))
 	}
 	if driftedProduct := s.productDrifted(stored); driftedProduct {
 		// A product whose namespace sorts before the one this session was
@@ -382,14 +510,14 @@ func (s sessionSource) renew(ctx context.Context, scopes []string, now time.Time
 		// sorted namespace. The stored session then answers for scopes and a
 		// client it was never authorized for, and presenting it here would
 		// hand this product another product's authority.
-		return tokenResponse{}, denial("auth.login_required",
+		return tokenResponse{}, sessionDrifted{refusal: denial("auth.login_required",
 			fmt.Sprintf("the stored session for the %q product was established for a different "+
 				"product", s.namespace),
-			fmt.Sprintf("Run wso2 login --only %s to authorize this product, or wso2 login to "+
-				"authorize every product.", s.product))
+			fmt.Sprintf("Run choreo login --only %s to authorize this product, or choreo login to "+
+				"authorize every product.", s.product))}
 	}
 
-	endpoint, err := tokenEndpoint(ctx, s.client, s.issuer)
+	endpoint, err := tokenEndpoint(ctx, s.client, s.issuer, s.issuerID)
 	if err != nil {
 		return tokenResponse{}, err
 	}
@@ -419,7 +547,7 @@ func (s sessionSource) renew(ctx context.Context, scopes []string, now time.Time
 		//
 		// One consequence of this, worth knowing rather than fixing: an
 		// issuer that discloses a lifetime at login but falls silent about it
-		// on every later rotation will make wso2 whoami's Session expiry
+		// on every later rotation will make choreo whoami's Session expiry
 		// silently downgrade from a timestamp to "not stated by the issuer"
 		// the first time this session rotates, with nothing actually wrong.
 		// That is the honest answer under R7 — this package cannot tell "the
@@ -516,11 +644,11 @@ func (s sessionSource) refusedGrant(err error, scopes []string) error {
 		// describe a request the user did not make.
 		return denial("auth.login_required",
 			"the stored session was not accepted by the identity provider",
-			"Run wso2 login to establish a fresh session for this context.")
+			"Run choreo login to establish a fresh session for this context.")
 	case errors.Is(err, errNoAccessToken):
 		return denial("auth.login_required",
 			"the identity provider's answer to this session renewal carried no access token",
-			"Run wso2 login to establish a fresh session for this context.")
+			"Run choreo login to establish a fresh session for this context.")
 	default:
 		return issuerUnreachable(err, s.issuer)
 	}

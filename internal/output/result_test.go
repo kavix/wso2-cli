@@ -168,11 +168,12 @@ func TestParseModeAcceptsOnlyTheRenderingsTheShellSupports(t *testing.T) {
 // TestANextFieldRendersAsATrailingLine pins the one field the table does not
 // hold as a column. A module says what a user most likely runs next in a field
 // named next; a full command there would stretch every column, so it is a line
-// after the table in table mode and an ordinary member in JSON.
+// after the table in table mode, and in JSON it is the list of commands the
+// sentence named, which is what a script runs.
 func TestANextFieldRendersAsATrailingLine(t *testing.T) {
 	produced := result.New("x.y/v1").
 		With("count", "Count", "1").
-		With("next", "Next", "Run wso2 apim api deploy MockAPI/1.0.0.")
+		With("next", "Next", "Run choreo apim api deploy MockAPI/1.0.0.")
 	var out bytes.Buffer
 	if err := output.Result(&out, output.ModeTable, produced); err != nil {
 		t.Fatal(err)
@@ -181,22 +182,22 @@ func TestANextFieldRendersAsATrailingLine(t *testing.T) {
 	if strings.Contains(strings.SplitN(text, "\n", 2)[0], "NEXT") {
 		t.Errorf("next was rendered as a column:\n%s", text)
 	}
-	if !strings.HasSuffix(text, "\nNext  Run `wso2 apim api deploy MockAPI/1.0.0`.\n") {
+	if !strings.HasSuffix(text, "\nNext  Run `choreo apim api deploy MockAPI/1.0.0`.\n") {
 		t.Errorf("next line missing:\n%s", text)
 	}
 	out.Reset()
 	if err := output.Result(&out, output.ModeJSON, produced); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `"next": "Run wso2 apim api deploy MockAPI/1.0.0."`) {
-		t.Errorf("json lost next:\n%s", out.String())
+	if !strings.Contains(out.String(), `"next": ["choreo apim api deploy MockAPI/1.0.0"]`) {
+		t.Errorf("json did not carry next as the list of commands to run:\n%s", out.String())
 	}
 
 	out.Reset()
 	if err := output.Report(&out, output.ModeTable, produced); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "Next  Run `wso2 apim api deploy MockAPI/1.0.0`.") &&
+	if strings.Contains(out.String(), "Next  Run `choreo apim api deploy MockAPI/1.0.0`.") &&
 		strings.Count(out.String(), "Next") == 1 && strings.HasPrefix(out.String(), "Count") {
 		return
 	}
@@ -210,7 +211,7 @@ func TestAMultiLineFieldRendersAsABlockAfterTheTable(t *testing.T) {
 	produced := result.New("apim.invocation/v1").
 		With("status", "Status", "200").
 		With("body", "Body", "{\n  \"greeting\": \"hello\"\n}").
-		With("next", "Next", "Run wso2 apim api list.")
+		With("next", "Next", "Run choreo apim api list.")
 	var out bytes.Buffer
 	if err := output.Result(&out, output.ModeTable, produced); err != nil {
 		t.Fatal(err)
@@ -219,7 +220,7 @@ func TestAMultiLineFieldRendersAsABlockAfterTheTable(t *testing.T) {
 	if strings.Contains(strings.SplitN(text, "\n", 2)[0], "BODY") {
 		t.Errorf("the multi-line field was rendered as a column:\n%s", text)
 	}
-	want := "\nBody\n{\n  \"greeting\": \"hello\"\n}\n\nNext  Run `wso2 apim api list`.\n"
+	want := "\nBody\n{\n  \"greeting\": \"hello\"\n}\n\nNext  Run `choreo apim api list`.\n"
 	if !strings.HasSuffix(text, want) {
 		t.Errorf("the block is not rendered after the table:\n%s", text)
 	}
@@ -314,5 +315,33 @@ func TestJSONOutputCarriesEveryRowKeyedByColumn(t *testing.T) {
 	if decoded.Rows[0]["name"] != "System" ||
 		decoded.Rows[0]["identifier"] != "https://localhost:8090/mcp" {
 		t.Fatalf("the first row is not keyed by column name: %+v", decoded.Rows[0])
+	}
+}
+
+// TestANextListCarriesAtMostThreeCommandsAndNeverNull pins the shape of the
+// JSON next member: every command the sentence names, in order, renamed after
+// the shell, cut at three, and an empty list rather than null when the step
+// names no command at all.
+func TestANextListCarriesAtMostThreeCommandsAndNeverNull(t *testing.T) {
+	produced := result.New("x.y/v1").
+		With("id", "ID", "a1").
+		With("next", "Next", "Run choreo apim api deploy a1 --gateway-id <gateway-id>, then choreo apim gateway api list, "+
+			"choreo apim api invoke a1, or choreo apim api delete a1 --yes.")
+	var out bytes.Buffer
+	if err := output.Result(output.Named(&out, "ws"), output.ModeJSON, produced); err != nil {
+		t.Fatal(err)
+	}
+	want := `"next": ["ws apim api deploy a1 --gateway-id <gateway-id>","ws apim gateway api list","ws apim api invoke a1"]`
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("json next = \n%s\nwant it to contain %s", out.String(), want)
+	}
+
+	out.Reset()
+	prose := result.New("x.y/v1").With("count", "Count", "0").With("next", "Next", "This organization holds no projects yet.")
+	if err := output.Result(&out, output.ModeJSON, prose); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"next": []`) {
+		t.Errorf("a next step naming no command did not render as an empty list:\n%s", out.String())
 	}
 }

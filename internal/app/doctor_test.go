@@ -37,7 +37,7 @@ import (
 	"github.com/wso2/wso2-cli/sdk/problem"
 )
 
-// doctorReport mirrors what wso2 doctor --output json publishes, so a test can
+// doctorReport mirrors what choreo doctor --output json publishes, so a test can
 // decode it without depending on the command's own unexported type.
 type doctorReport struct {
 	Checks []struct {
@@ -65,7 +65,7 @@ func (r doctorReport) findingFor(t *testing.T, check string) struct {
 	panic("unreached")
 }
 
-// decodeDoctorReport parses wso2 doctor --output json.
+// decodeDoctorReport parses choreo doctor --output json.
 func decodeDoctorReport(t *testing.T, rendered []byte) doctorReport {
 	t.Helper()
 	var report doctorReport
@@ -105,21 +105,25 @@ func tableStatus(t *testing.T, rendered, check string) string {
 	panic("unreached")
 }
 
-// TestDoctorOnAnUnconfiguredMachineExitsCleanly is #121's core requirement: a
-// machine nobody has configured yet is reported as unconfigured, not as
-// broken.
-func TestDoctorOnAnUnconfiguredMachineExitsCleanly(t *testing.T) {
+// TestDoctorOnAnUnconfiguredMachineFailsTheSessionCheck: a machine nobody has
+// configured is reported as unconfigured, not as broken, but no command can
+// run there, so the session check fails and names the setup (ADR 0024).
+func TestDoctorOnAnUnconfiguredMachineFailsTheSessionCheck(t *testing.T) {
 	shell, out, errOut := newShell(t)
 
-	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.OK {
-		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 	}
 	report := decodeDoctorReport(t, out.Bytes())
-	for _, check := range []string{"context", "secure-store", "session"} {
+	for _, check := range []string{"context", "secure-store"} {
 		finding := report.findingFor(t, check)
 		if finding.Status != "not-applicable" {
 			t.Errorf("%s check = %q, want not-applicable on an unconfigured machine", check, finding.Status)
 		}
+	}
+	if finding := report.findingFor(t, "session"); finding.Status != "fail" ||
+		!strings.Contains(finding.Recovery, "choreo context") {
+		t.Errorf("session check = %+v, want a failure naming the setup", finding)
 	}
 	if strings.Contains(strings.ToLower(out.String()), "broken") {
 		t.Errorf("an unconfigured machine is reported as broken:\n%s", out)
@@ -127,7 +131,7 @@ func TestDoctorOnAnUnconfiguredMachineExitsCleanly(t *testing.T) {
 }
 
 // TestDoctorNamesTheContextDocumentInEveryContextCheckOutcome is #170's
-// acceptance criterion on wso2 doctor: whatever the context check reports —
+// acceptance criterion on choreo doctor: whatever the context check reports —
 // not-applicable on a fresh machine, pass on a healthy one, fail on a
 // document that will not decode — its detail names the document it checked,
 // so a reader never has to already know where the shell keeps it to act on
@@ -200,13 +204,37 @@ func TestDoctorNamesTheContextDocumentInEveryContextCheckOutcome(t *testing.T) {
 func TestDoctorOnAnUnconfiguredMachineTableModeSaysSo(t *testing.T) {
 	shell, out, errOut := newShell(t)
 
-	if code := shell.Run([]string{"doctor"}); code != exit.OK {
-		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+	if code := shell.Run([]string{"doctor"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 	}
-	for _, check := range []string{"context", "secure-store", "session"} {
+	for _, check := range []string{"context", "secure-store"} {
 		if status := tableStatus(t, out.String(), check); status != "not-applicable" {
 			t.Errorf("%s row status = %q, want not-applicable on an unconfigured machine:\n%s", check, status, out)
 		}
+	}
+	if status := tableStatus(t, out.String(), "session"); status != "fail" {
+		t.Errorf("session row status = %q, want fail on an unconfigured machine:\n%s", status, out)
+	}
+}
+
+// TestDoctorFailsWhenNoContextIsSelected: contexts exist and none is
+// selected, so no command can run; the session check fails naming
+// choreo context use.
+func TestDoctorFailsWhenNoContextIsSelected(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("CHOREO_CONTEXT", "")
+	shell, out, errOut := newShell(t)
+	seeded := identityOnlyDocument()
+	seeded.DefaultContext = ""
+	seeded.Contexts = []contexts.Context{acmeCloud("acme")}
+	installLogin(t, shell, seeded)
+
+	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
+	}
+	finding := decodeDoctorReport(t, out.Bytes()).findingFor(t, "session")
+	if finding.Status != "fail" || !strings.Contains(finding.Recovery, "choreo context use") {
+		t.Errorf("session check = %+v, want a failure naming choreo context use", finding)
 	}
 }
 
@@ -350,14 +378,12 @@ func TestDoctorHappyPathPassesEveryCheck(t *testing.T) {
 	}
 }
 
-// TestDoctorReportsALoggedOutContextAsNoneNotAFault is finding N8: a
-// configured context with no stored session is the state a confirmed
-// wso2 logout leaves behind, so doctor reports the session check as none —
-// not fail, which made monitoring wrappers alert on a deliberate action, and
-// not not-applicable, which would claim the check could not be asked — keeps
-// the login pointer in the recovery column, exits 0, and writes no error line
-// to stderr.
-func TestDoctorReportsALoggedOutContextAsNoneNotAFault(t *testing.T) {
+// TestDoctorFailsAContextWithNoLoginSession: a configured context nobody is
+// logged in to cannot run a single product command, so doctor fails the
+// session check and exits with the class a command refused for no login
+// exits with, keeping the login pointer as the recovery. This reverses N8,
+// which reported it as none and exited 0.
+func TestDoctorFailsAContextWithNoLoginSession(t *testing.T) {
 	keyring.MockInit()
 	seeded := identityOnlyDocument()
 	seeded.DefaultContext = "acme"
@@ -365,31 +391,24 @@ func TestDoctorReportsALoggedOutContextAsNoneNotAFault(t *testing.T) {
 
 	shell, out, errOut := newShell(t)
 	installLogin(t, shell, seeded)
-	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.OK {
-		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 	}
-	report := decodeDoctorReport(t, out.Bytes())
-	finding := report.findingFor(t, "session")
-	if finding.Status != "none" {
-		t.Errorf("session check = %q, want none on a logged-out context", finding.Status)
+	finding := decodeDoctorReport(t, out.Bytes()).findingFor(t, "session")
+	if finding.Status != "fail" {
+		t.Errorf("session check = %q, want fail on a logged-out context", finding.Status)
 	}
-	if !strings.Contains(finding.Recovery, "wso2 login") {
-		t.Errorf("session recovery = %q, want the wso2 login pointer kept", finding.Recovery)
-	}
-	if errOut.Len() != 0 {
-		t.Errorf("stderr is not empty on a healthy, logged-out machine:\n%s", errOut)
+	if !strings.Contains(finding.Recovery, "choreo login") {
+		t.Errorf("session recovery = %q, want the choreo login pointer kept", finding.Recovery)
 	}
 
 	tableShell, tableOut, tableErrOut := newShell(t)
 	installLogin(t, tableShell, seeded)
-	if code := tableShell.Run([]string{"doctor"}); code != exit.OK {
-		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, tableErrOut)
+	if code := tableShell.Run([]string{"doctor"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, tableErrOut)
 	}
-	if status := tableStatus(t, tableOut.String(), "session"); status != "none" {
-		t.Errorf("session row status = %q, want none to agree with the JSON rendering:\n%s", status, tableOut)
-	}
-	if tableErrOut.Len() != 0 {
-		t.Errorf("stderr restates a finding no longer reported as a failure:\n%s", tableErrOut)
+	if status := tableStatus(t, tableOut.String(), "session"); status != "fail" {
+		t.Errorf("session row status = %q, want fail to agree with the JSON rendering:\n%s", status, tableOut)
 	}
 }
 
@@ -475,10 +494,9 @@ func TestDoctorOpensNoNetworkConnectionWithoutOnline(t *testing.T) {
 // TestDoctorOnlineChecksCatalogReachability proves --online is wired to a real
 // reachability probe rather than being a flag nothing reads: pointed at a
 // local origin serving a valid index, the catalog check passes and the run
-// exits 0; pointed at one that answers nothing, it fails, and — because
-// catalog is ranked in severityRank same as any other check, just last — that
-// failure's own class, exit.ModuleProcess (70), decides the exit status on an
-// otherwise healthy, unconfigured machine.
+// passes; pointed at one that answers nothing, it fails. The run itself exits
+// with the session check's class, since an unconfigured machine fails that
+// check (ADR 0024); severityRank's order is pinned by TestMostSevereFailure.
 func TestDoctorOnlineChecksCatalogReachability(t *testing.T) {
 	keyring.MockInit()
 
@@ -495,8 +513,8 @@ func TestDoctorOnlineChecksCatalogReachability(t *testing.T) {
 		t.Setenv(catalog.OriginEnvVar, server.URL)
 
 		shell, out, errOut := newShell(t)
-		if code := shell.Run([]string{"doctor", "--online", "--output", "json"}); code != exit.OK {
-			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+		if code := shell.Run([]string{"doctor", "--online", "--output", "json"}); code != exit.AuthPolicy {
+			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 		}
 		report := decodeDoctorReport(t, out.Bytes())
 		if finding := report.findingFor(t, "catalog"); finding.Status != "pass" {
@@ -512,15 +530,13 @@ func TestDoctorOnlineChecksCatalogReachability(t *testing.T) {
 		t.Setenv(catalog.OriginEnvVar, server.URL)
 
 		shell, out, errOut := newShell(t)
-		// An otherwise healthy, unconfigured machine still exits nonzero once
-		// --online adds a failing catalog check: catalog decides the exit
-		// status like any other check when it is the only one that failed.
-		if code := shell.Run([]string{"doctor", "--online", "--verbose", "--output", "json"}); code != exit.ModuleProcess {
-			t.Fatalf("exit code = %d, want %d (module process, the catalog client's own class); stderr: %s",
-				code, exit.ModuleProcess, errOut)
+		// The session check, failing on an unconfigured machine, outranks
+		// the catalog check, which ranks last.
+		if code := shell.Run([]string{"doctor", "--online", "--verbose", "--output", "json"}); code != exit.AuthPolicy {
+			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 		}
 		// The probe shares the module commands' diagnostic log, so --verbose
-		// surfaces the raw transport detail here exactly as wso2 product list
+		// surfaces the raw transport detail here exactly as choreo product list
 		// would. Without the wiring this line is absent and the raw cause is
 		// dropped for good.
 		if !strings.Contains(errOut.String(), "a catalog request failed") {
@@ -540,8 +556,8 @@ func TestDoctorWithoutOnlineNeverAddsACatalogCheck(t *testing.T) {
 	keyring.MockInit()
 	shell, out, errOut := newShell(t)
 
-	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.OK {
-		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+	if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.AuthPolicy {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 	}
 	report := decodeDoctorReport(t, out.Bytes())
 	for _, finding := range report.Checks {
@@ -551,10 +567,10 @@ func TestDoctorWithoutOnlineNeverAddsACatalogCheck(t *testing.T) {
 	}
 }
 
-// TestDoctorRefusesAnUnknownContextAsUsage proves an unresolvable --context
-// name is refused as the argument mistake it is, rather than folded into the
+// TestDoctorRefusesAnUnknownContextAsNotFound proves an unresolvable --context
+// name is refused as a missing context, rather than folded into the
 // health report as a finding.
-func TestDoctorRefusesAnUnknownContextAsUsage(t *testing.T) {
+func TestDoctorRefusesAnUnknownContextAsNotFound(t *testing.T) {
 	keyring.MockInit()
 	shell, _, errOut := newShell(t)
 	seeded := identityOnlyDocument()
@@ -562,15 +578,15 @@ func TestDoctorRefusesAnUnknownContextAsUsage(t *testing.T) {
 	seeded.Contexts = []contexts.Context{acmeCloud("acme")}
 	installLogin(t, shell, seeded)
 
-	if code := shell.Run([]string{"doctor", "--context", "nosuch"}); code != exit.Usage {
-		t.Fatalf("exit code = %d, want %d (usage); stderr: %s", code, exit.Usage, errOut)
+	if code := shell.Run([]string{"doctor", "--context", "nosuch"}); code != exit.NotFound {
+		t.Fatalf("exit code = %d, want %d (not found); stderr: %s", code, exit.NotFound, errOut)
 	}
 	requireRefusal(t, errOut.String(), "contexts.unknown_context")
 }
 
 // TestDoctorHonorsContextPrecedence pins doctor.go's duplicated copy of
 // selection()'s precedence (internal/app/invoke.go:152): --context wins over
-// WSO2_CONTEXT, which wins over the document's default context. Two contexts
+// CHOREO_CONTEXT, which wins over the document's default context. Two contexts
 // with distinct identities, and a session stored for only one of them, turn
 // "which context got selected" into an observable fact: the session check's
 // own status names which context doctor actually reported on.
@@ -598,40 +614,40 @@ func TestDoctorHonorsContextPrecedence(t *testing.T) {
 		shell, out, errOut := newShell(t)
 		seedBetaSession(t, shell)
 
-		if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.OK {
-			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+		if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.AuthPolicy {
+			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 		}
 		report := decodeDoctorReport(t, out.Bytes())
-		if finding := report.findingFor(t, "session"); finding.Status != "none" {
-			t.Errorf("session check = %q, want none: the default context is acme, which has no session", finding.Status)
+		if finding := report.findingFor(t, "session"); finding.Status != "fail" {
+			t.Errorf("session check = %q, want fail: the default context is acme, which has no session", finding.Status)
 		}
 	})
 
-	t.Run("WSO2_CONTEXT overrides the document default", func(t *testing.T) {
+	t.Run("CHOREO_CONTEXT overrides the document default", func(t *testing.T) {
 		shell, out, errOut := newShell(t)
 		seedBetaSession(t, shell)
-		t.Setenv("WSO2_CONTEXT", "beta")
+		t.Setenv("CHOREO_CONTEXT", "beta")
 
 		if code := shell.Run([]string{"doctor", "--output", "json"}); code != exit.OK {
 			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 		}
 		report := decodeDoctorReport(t, out.Bytes())
 		if finding := report.findingFor(t, "session"); finding.Status != "pass" {
-			t.Errorf("session check = %q, want pass: WSO2_CONTEXT=beta should have been reported on", finding.Status)
+			t.Errorf("session check = %q, want pass: CHOREO_CONTEXT=beta should have been reported on", finding.Status)
 		}
 	})
 
-	t.Run("--context overrides WSO2_CONTEXT", func(t *testing.T) {
+	t.Run("--context overrides CHOREO_CONTEXT", func(t *testing.T) {
 		shell, out, errOut := newShell(t)
 		seedBetaSession(t, shell)
-		t.Setenv("WSO2_CONTEXT", "beta")
+		t.Setenv("CHOREO_CONTEXT", "beta")
 
-		if code := shell.Run([]string{"doctor", "--context", "acme", "--output", "json"}); code != exit.OK {
-			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+		if code := shell.Run([]string{"doctor", "--context", "acme", "--output", "json"}); code != exit.AuthPolicy {
+			t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.AuthPolicy, errOut)
 		}
 		report := decodeDoctorReport(t, out.Bytes())
-		if finding := report.findingFor(t, "session"); finding.Status != "none" {
-			t.Errorf("session check = %q, want none: --context acme must win over WSO2_CONTEXT=beta", finding.Status)
+		if finding := report.findingFor(t, "session"); finding.Status != "fail" {
+			t.Errorf("session check = %q, want fail: --context acme must win over CHOREO_CONTEXT=beta", finding.Status)
 		}
 	})
 }
@@ -640,7 +656,7 @@ func TestDoctorHonorsContextPrecedence(t *testing.T) {
 // session.Store.Probe reads under is illegal as a credentialRef, proven
 // against the contexts package's own decoder rather than by re-implementing
 // its pattern here. A document that assigns it to a real identity is refused
-// as malformed, so nothing a user writes or wso2 login writes can ever collide
+// as malformed, so nothing a user writes or choreo login writes can ever collide
 // with the probe's reserved entry.
 func TestDoctorProbeReferenceCannotNameARealIdentity(t *testing.T) {
 	document := fmt.Sprintf(`{

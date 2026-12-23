@@ -199,7 +199,7 @@ func TestContextExportOfAnUnknownNameIsRefused(t *testing.T) {
 	shell, _, _ := newContextShell(t)
 	installLogin(t, shell, oneContextDocument())
 	code, _, errOut := run(t, shell, "context", "export", "nosuch")
-	if code != exit.Usage {
+	if code != exit.NotFound {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	if !strings.Contains(errOut, "contexts.unknown_context") {
@@ -228,7 +228,7 @@ func TestContextShowFlagsAGrantDrift(t *testing.T) {
 	}
 	out := mustRun(t, shell, "context", "show")
 	if !strings.Contains(out, `records the grant "jwt-bearer"`) {
-		t.Errorf("wso2 context show does not flag the grant drift:\n%s", out)
+		t.Errorf("choreo context show does not flag the grant drift:\n%s", out)
 	}
 }
 

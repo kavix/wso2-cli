@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to the WSO2 CLI.
+Thank you for contributing to the Choreo CLI.
 
 ## Scope
 
@@ -10,9 +10,9 @@ supporting public-source research.
 
 ## Building and testing
 
-The repository contains three independently buildable Go modules: the shell at
-the repository root, the public SDK in `sdk/`, and the example module in
-`modules/example/`. `go.work` composes them from source for local development.
+The repository contains four independently buildable Go modules: the shell at
+the repository root, the public SDK in `sdk/`, the example module in
+`modules/example/`, and the `intg` product module in `modules/intg/`. `go.work` composes them from source for local development.
 The SDK version required by the example module is published, so the workspace
 currently has no `replace` directive. During an SDK release, one temporary
 workspace replacement may be needed while the example module requires a
@@ -29,8 +29,8 @@ same command continuous integration runs:
 ```
 
 That is the architecture-proof acceptance gate. It roots every run in a
-temporary state directory and clears any ambient `WSO2_` variable first, so it
-never reads or writes real WSO2 state, and it needs no network catalog, no
+temporary state directory and clears any ambient `CHOREO_` variable first, so it
+never reads or writes real Choreo state, and it needs no network catalog, no
 credentials, and no product service.
 
 CI also checks formatting, vet, and lint. To run most of those checks before
@@ -69,7 +69,7 @@ requests and weekly. To reproduce a finding locally, install
 `govulncheck` and run:
 
 ```shell
-GOTOOLCHAIN=go1.26.4 go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
 ```
 
 Then run:
@@ -93,6 +93,7 @@ go build ./...                      # shell
 go test ./...                       # shell, including acceptance tests
 (cd sdk && GOWORK=off go test ./...)  # SDK without workspace composition
 (cd modules/example && go test ./...)  # example module
+(cd modules/intg && go test ./...)     # intg product module
 ```
 
 The shell, protocol, SDK, and module versions move independently and are
@@ -103,21 +104,21 @@ injecting `internal/version.protocolVersion`.
 
 ```shell
 go build -ldflags "\
-  -X github.com/wso2/wso2-cli/internal/version.shellVersion=0.1.0" ./cmd/wso2
+  -X github.com/wso2/wso2-cli/internal/version.shellVersion=0.1.0" ./cmd/choreo
 
 cd modules/example && go build -ldflags "\
   -X main.moduleVersion=0.1.0 \
-  -X github.com/wso2/wso2-cli/sdk/module.SDKVersion=0.1.0" ./cmd/wso2-module-example
+  -X github.com/wso2/wso2-cli/sdk/module.SDKVersion=0.1.0" ./cmd/choreo-module-example
 ```
 
 A release build also injects `internal/catalog.releasedIndex`: the published
-`index.json`, base64-encoded, which `wso2 help` lists products from. The release
+`index.json`, base64-encoded, which `choreo help` lists products from. The release
 workflow fetches it; a build without it lists only installed products. To see
 the help page a release would print:
 
 ```shell
 go build -ldflags "-X github.com/wso2/wso2-cli/internal/catalog.releasedIndex=$(
-  curl -fsSL https://wso2.github.io/wso2-cli/index.json | base64 | tr -d '\n')" ./cmd/wso2
+  curl -fsSL https://wso2.github.io/wso2-cli/index.json | base64 | tr -d '\n')" ./cmd/choreo
 ```
 
 Every Go file begins with the Apache-2.0 license header, followed by a blank
@@ -142,8 +143,8 @@ needs network access while it runs. It also applies the license header, which
 code generators do not emit.
 
 Tests never read or write real WSO2 user state. The shell resolves all local
-state below one root, overridden with `WSO2_HOME`, and the test-only fixture
-installer refuses to write into `~/.wso2`.
+state below one root, overridden with `CHOREO_HOME`, and the test-only fixture
+installer refuses to write into `~/.choreo`.
 
 ## Starting a new product module
 

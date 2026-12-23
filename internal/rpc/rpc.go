@@ -56,6 +56,10 @@ const TerminationGrace = 2 * time.Second
 // shell memory.
 const DefaultDiagnosticLimit = 8 << 10
 
+// DebugDiagnosticLimit is the same bound while diagnostics are on, when a
+// module's standard error carries its log rather than the odd warning.
+const DebugDiagnosticLimit = 256 << 10
+
 // MaxAccessRequests is how many times one invocation may ask the broker for
 // access before the shell treats the module as looping rather than working.
 //
@@ -64,6 +68,35 @@ const DefaultDiagnosticLimit = 8 << 10
 // after a denial it can act on, and smaller than anything that would let a
 // module hold the shell open by asking.
 const MaxAccessRequests = 8
+
+// MaxConfirmations is how many times one invocation may ask the person
+// running the command to confirm something before the shell treats the module
+// as looping rather than working.
+//
+// A destructive command asks once. The allowance leaves room for a command
+// that deletes several things and asks about each, and is small enough that a
+// module cannot hold a terminal open by asking.
+const MaxConfirmations = 8
+
+// Confirmer is the shell's prompt as the session sees it: the one question a
+// module may put to the person running the command.
+//
+// It is an interface so the protocol can be tested without a terminal behind
+// it, and so the session cannot reach past the one thing it is entitled to
+// ask. internal/app implements it over the same prompter as the shell's own
+// confirmations, and decides there whether anything may be asked at all.
+type Confirmer interface {
+	// Confirm puts the question to the person. It returns nil when they
+	// answered yes, and the typed problem to refuse the module with
+	// otherwise: because they answered no, or because nothing may be asked.
+	Confirm(question string) error
+}
+
+// ConfirmerFunc adapts a function to Confirmer.
+type ConfirmerFunc func(question string) error
+
+// Confirm calls f.
+func (f ConfirmerFunc) Confirm(question string) error { return f(question) }
 
 // ShellIdentity is the shell-side identity reported to a module.
 type ShellIdentity struct {
@@ -87,6 +120,15 @@ type InvocationContext struct {
 	// GatewayEndpoint is the product's gateway, when the identity records
 	// one beside the product. A location like Endpoint, and empty otherwise.
 	GatewayEndpoint string
+	// Project is the project the context narrows to within the
+	// organization, empty when it names none.
+	Project string
+	// ConsoleEndpoint is where the product's web console is served, when
+	// the context records it. A location for links, and empty otherwise.
+	ConsoleEndpoint string
+	// OrganizationHandle names the organization in a console's addresses,
+	// empty when it is not known.
+	OrganizationHandle string
 }
 
 // Invocation is one product command as the shell resolved it.
@@ -110,13 +152,23 @@ type Invocation struct {
 	Timeout time.Duration
 }
 
-// timeout reports the deadline in force, applying the shell default. The module
-// is told the same value it will actually be held to.
+// MaxTimeout is the longest a module command may declare it needs. A command
+// that waits on the product declares more than DefaultTimeout; none is
+// trusted with an unbounded wait, because the shell holds the terminal and
+// the module's process for as long as it lasts.
+const MaxTimeout = 30 * time.Minute
+
+// timeout reports the deadline in force, applying the shell default and
+// ceiling. The module is told the same value it will actually be held to.
 func (i Invocation) timeout() time.Duration {
-	if i.Timeout <= 0 {
+	switch {
+	case i.Timeout <= 0:
 		return DefaultTimeout
+	case i.Timeout > MaxTimeout:
+		return MaxTimeout
+	default:
+		return i.Timeout
 	}
-	return i.Timeout
 }
 
 // Outcome is the single terminal message a module returned.

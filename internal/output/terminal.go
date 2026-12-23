@@ -56,15 +56,17 @@ func StdinIsTerminal() bool {
 // convention, not this repository's own, and a user who sets it expects the
 // documented behaviour rather than a variant this shell invented.
 //
-// This is deliberately inconsistent with WSO2_NO_INPUT, which IS an
-// emptiness test (WSO2_NO_INPUT= and WSO2_NO_INPUT=0 both mean "no input").
-// That difference is not an oversight: WSO2_NO_INPUT is this repository's
+// This is deliberately inconsistent with CHOREO_NO_INPUT, which IS an
+// emptiness test (CHOREO_NO_INPUT= and CHOREO_NO_INPUT=0 both mean "no input").
+// That difference is not an oversight: CHOREO_NO_INPUT is this repository's
 // own variable and this repository's own rule to set, while NO_COLOR is
 // not ours to redefine.
 //
 // With NO_COLOR absent or empty, the answer falls back to whether w is a
 // terminal: a piped or redirected stream gets no escape codes even without
-// the variable set, because there is nothing there to render them.
+// the variable set, because there is nothing there to render them. On
+// Windows the terminal also has to render the escapes: a console whose
+// virtual-terminal processing cannot be turned on gets no color.
 //
 // FORCE_COLOR turns color on for a stream that is not a terminal but renders
 // ANSI anyway — a Jupyter cell or a CI log — when set to anything but empty
@@ -83,5 +85,9 @@ func ColorEnabled(w io.Writer) bool {
 	if force := os.Getenv("FORCE_COLOR"); force != "" && force != "0" {
 		return true
 	}
-	return IsTerminal(w)
+	descriptor, ok := w.(interface{ Fd() uintptr })
+	if !ok {
+		return false
+	}
+	return rendersColor(descriptor.Fd())
 }

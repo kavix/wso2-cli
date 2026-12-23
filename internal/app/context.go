@@ -35,26 +35,27 @@ import (
 
 // The way back from each subcommand's usage refusals.
 const (
-	contextCreateUsage = "Run wso2 context create <name> --login-product <product> --url <url> " +
-		"[--client-id <id>] [--provider <name>] [--use], or wso2 context create <name> " +
-		"--issuer <url> --client-id <id> [--provider <name>] [--use]."
-	contextUseUsage     = "Run wso2 context use <name>."
-	contextListUsage    = "Run wso2 context list [--output table|json]."
-	contextCurrentUsage = "Run wso2 context current [--output table|json]."
-	contextShowUsage    = "Run wso2 context show [--output table|json]."
+	contextCreateUsage = "Run choreo context create <name> --login-product <product> --url <url> " +
+		"[--client-id <id>] [--provider <name>] [--use], or choreo context create <name> " +
+		"--issuer <url> --client-id <id> [--issuer-id <id>] [--provider <name>] [--use]."
+	contextUseUsage     = "Run choreo context use <name>."
+	contextUseMissing   = "Run choreo context list to see the configured contexts, then choreo context use <name>."
+	contextListUsage    = "Run choreo context list [--output table|json]."
+	contextCurrentUsage = "Run choreo context current [--output table|json]."
+	contextShowUsage    = "Run choreo context show [--output table|json]."
 )
 
 // contextSetupHint is what a machine with no contexts is told to run.
-const contextSetupHint = "Run wso2 context apply -f <file> --use <name> with the file your platform " +
-	"team shares, or wso2 context create <name> --login-product <product> --url <url> --use."
+const contextSetupHint = "Run choreo context apply -f <file> --use <name> with the file your platform " +
+	"team shares, or choreo context create <name> --login-product <product> --url <url> --use."
 
 // contextRecovery is what every refusal from the context command itself,
 // rather than one of its subcommands, points a user at.
-const contextRecovery = "Run wso2 context list to see the contexts on this machine, " +
-	"wso2 context use <name> to select one, wso2 context create <name> or wso2 context apply " +
-	"-f <file> to add one, or wso2 context show to see the document whole and where it lives."
+const contextRecovery = "Run choreo context list to see the contexts on this machine, " +
+	"choreo context use <name> to select one, choreo context create <name> or choreo context apply " +
+	"-f <file> to add one, or choreo context show to see the document whole and where it lives."
 
-// contextCommand builds the wso2 context tree.
+// contextCommand builds the choreo context tree.
 //
 // Everything that shapes contexts.yaml is here: creating and applying
 // contexts, adding and removing their products, selecting, renaming and
@@ -68,26 +69,25 @@ func (s Shell) contextCommand() *cobra.Command {
 		Long:                  contextRecovery,
 		DisableFlagsInUseLine: true,
 		// A RunE is declared because Cobra validates a non-leaf command's
-		// arguments only when it is Runnable: leave it nil and wso2 context
+		// arguments only when it is Runnable: leave it nil and choreo context
 		// bogus prints help and exits 0, reporting a typo as success to
 		// whatever ran it. Never cobra.NoArgs or cobra.ExactArgs for this —
 		// both bypass the flag-error hook and exit 70 instead of 64.
 		//
-		// A bare wso2 context is the other arm, and is deliberately not a
+		// A bare choreo context is the other arm, and is deliberately not a
 		// refusal. See helpForBareFamily.
 		RunE: func(command *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return helpForBareFamily(command)
 			}
 			return problem.New(problem.CategoryUsage, "shell.unknown_command",
-				fmt.Sprintf("%q is not a wso2 context subcommand", args[0])).
+				fmt.Sprintf("%q is not a choreo context subcommand", args[0])).
 				WithRecovery(contextRecovery)
 		},
 	}
-	// The family renders a machine-readable result. It takes no family-wide
-	// --context: naming a context is what its own arguments do. The product
-	// subcommands are the one exception, and declare their own.
-	declareOutputFlag(command.PersistentFlags())
+	// The family takes no family-wide --context: naming a context is what its
+	// own arguments do. The product subcommands are the one exception, and
+	// declare their own.
 	command.AddCommand(s.contextCreateCommand(), s.contextProductCommand(), s.contextApplyCommand(),
 		s.contextUseCommand(), s.contextListCommand(), s.contextCurrentCommand(), s.contextShowCommand(),
 		s.contextRenameCommand(), s.contextDeleteCommand(), s.contextEditCommand(),
@@ -97,12 +97,19 @@ func (s Shell) contextCommand() *cobra.Command {
 
 func (s Shell) contextUseCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:               "use <name>",
+		Use:               "use [<name>]",
 		ValidArgsFunction: s.completeFirstContextName,
-		Short:             "Select the context commands run against.",
-		Args:              exactlyOneArgument("the name of a configured context", contextUseUsage),
+		Short:             "Select the context commands run against, or pick one at a terminal.",
+		Args:              atMostOneArgument(contextUseUsage),
 		RunE: func(command *cobra.Command, args []string) error {
-			return s.contextUse(command, args[0])
+			if len(args) == 1 {
+				return s.contextUse(command, args[0])
+			}
+			name, err := s.pickContext(command)
+			if err != nil {
+				return err
+			}
+			return s.contextUse(command, name)
 		},
 	}
 }
@@ -148,13 +155,16 @@ func (s Shell) contextShowCommand() *cobra.Command {
 // class, which the command reference documents as a module that crashed. An
 // argument count a user got wrong is theirs to fix, and the class a script
 // branches on has to say so.
-func exactlyOneArgument(what, usage string) cobra.PositionalArgs {
+//
+// missing is the recovery when the argument is left out, which names the
+// command that lists the values it takes before the command itself.
+func exactlyOneArgument(what, missing, usage string) cobra.PositionalArgs {
 	return func(command *cobra.Command, args []string) error {
 		switch {
 		case len(args) == 0:
 			return problem.New(problem.CategoryUsage, "shell.missing_argument",
 				fmt.Sprintf("%s needs %s", command.CommandPath(), what)).
-				WithRecovery(usage)
+				WithRecovery(missing)
 		case len(args) > 1:
 			return problem.New(problem.CategoryUsage, "shell.unexpected_argument",
 				fmt.Sprintf("%s takes one argument, got %d", command.CommandPath(), len(args))).
@@ -165,13 +175,13 @@ func exactlyOneArgument(what, usage string) cobra.PositionalArgs {
 }
 
 // exactlyTwoArguments is exactlyOneArgument for a command that takes two.
-func exactlyTwoArguments(what, usage string) cobra.PositionalArgs {
+func exactlyTwoArguments(what, missing, usage string) cobra.PositionalArgs {
 	return func(command *cobra.Command, args []string) error {
 		switch {
 		case len(args) < 2:
 			return problem.New(problem.CategoryUsage, "shell.missing_argument",
 				fmt.Sprintf("%s needs %s", command.CommandPath(), what)).
-				WithRecovery(usage)
+				WithRecovery(missing)
 		case len(args) > 2:
 			return problem.New(problem.CategoryUsage, "shell.unexpected_argument",
 				fmt.Sprintf("%s takes two arguments, got %d", command.CommandPath(), len(args))).
@@ -218,6 +228,31 @@ func helpForBareFamily(command *cobra.Command) error {
 }
 
 // contextUse writes the selection and nothing else.
+// pickContext asks which context to select, for a choreo context use that named
+// none. Where nothing may be asked it is the refusal a missing argument
+// always was.
+func (s Shell) pickContext(command *cobra.Command) (string, error) {
+	if may, _ := s.mayPrompt(false); !may {
+		return "", problem.New(problem.CategoryUsage, "shell.missing_argument",
+			fmt.Sprintf("%s needs the name of a configured context", command.CommandPath())).
+			WithRecovery(contextUseMissing)
+	}
+	root, err := s.stateRoot()
+	if err != nil {
+		return "", err
+	}
+	document, err := contexts.Load(root)
+	if err != nil {
+		return "", err
+	}
+	if len(document.Contexts) == 0 {
+		return "", problem.New(problem.CategoryUsage, "shell.no_context_configured",
+			"no context is configured to select").
+			WithRecovery(noContextRecovery)
+	}
+	return s.chooseContext(document)
+}
+
 func (s Shell) contextUse(command *cobra.Command, name string) error {
 	mode, err := s.shellOutputMode(command)
 	if err != nil {
@@ -243,7 +278,7 @@ func (s Shell) contextUse(command *cobra.Command, name string) error {
 		return s.explainWriteRefusal(root, err)
 	}
 	if mode == output.ModeJSON {
-		return encodeContextJSON(s.Streams.Out, contextSelection{Context: name})
+		return encodeJSON(s.Streams.Out, contextSelection{Context: name})
 	}
 	_, err = fmt.Fprintf(s.Streams.Out, "\nCommands now run against the %q context.\n", name)
 	return err
@@ -276,7 +311,7 @@ func (s Shell) contextList(command *cobra.Command) error {
 		})
 	}
 	if mode == output.ModeJSON {
-		return encodeContextJSON(s.Streams.Out, listing)
+		return encodeJSON(s.Streams.Out, listing)
 	}
 	// An unconfigured machine is a state, not a breakage, so it reports what to
 	// run rather than that nothing is there.
@@ -295,7 +330,7 @@ func (s Shell) contextList(command *cobra.Command) error {
 	}
 	if document.DefaultContext == "" {
 		_, err := fmt.Fprintln(s.Streams.Out, output.Hint(s.Streams.Out,
-			"\nNo context is selected. Run wso2 context use <name> to select one."))
+			"\nNo context is selected. Run choreo context use <name> to select one."))
 		return err
 	}
 	return nil
@@ -338,7 +373,7 @@ func (s Shell) contextCurrent(command *cobra.Command) error {
 	message := "No context is configured, so commands run against nothing.\n\n" + contextSetupHint
 	if len(document.Contexts) > 0 {
 		message = "No context is selected, so commands run against nothing.\n\n" +
-			"Run wso2 context list to see the configured contexts, then wso2 context use <name>."
+			"Run choreo context list to see the configured contexts, then choreo context use <name>."
 	}
 	_, err = fmt.Fprintln(s.Streams.Out, output.Hint(s.Streams.Out, message))
 	return err
@@ -397,7 +432,7 @@ func (s Shell) contextShow(command *cobra.Command) error {
 	report.Notes = append(report.Notes, driftNotes(document, s.installedDescriptors())...)
 
 	if mode == output.ModeJSON {
-		return encodeContextJSON(s.Streams.Out, report)
+		return encodeJSON(s.Streams.Out, report)
 	}
 	return report.renderTable(s.Streams.Out)
 }
@@ -409,12 +444,12 @@ func (s Shell) contextShow(command *cobra.Command) error {
 // is n rows of fields rather than one, and "selected" is a boolean that a JSON
 // caller would otherwise have to read back out of the word "yes".
 type (
-	// contextSelection is what wso2 context use reports.
+	// contextSelection is what choreo context use reports.
 	contextSelection struct {
 		Context string `json:"context"`
 	}
 
-	// contextCurrent is what wso2 context current reports.
+	// contextCurrent is what choreo context current reports.
 	contextCurrent struct {
 		// Configured says whether a context is selected to be current.
 		Configured   bool     `json:"configured"`
@@ -439,12 +474,12 @@ type (
 		Selected     bool     `json:"selected"`
 	}
 
-	// contextListing is what wso2 context list reports.
+	// contextListing is what choreo context list reports.
 	contextListing struct {
 		Contexts []contextEntry `json:"contexts"`
 	}
 
-	// contextDocumentReport is what wso2 context show reports: the context
+	// contextDocumentReport is what choreo context show reports: the context
 	// document, plus where it lives, whether it has been written at all, and
 	// anything a reader should know about it.
 	contextDocumentReport struct {
@@ -458,7 +493,7 @@ type (
 		Notes []string `json:"notes"`
 	}
 
-	// shownContext is one context as wso2 context show reports it: the
+	// shownContext is one context as choreo context show reports it: the
 	// context as the document records it, plus where its credential comes
 	// from. The source is derived because no single member holds it for
 	// every kind; it names a source and never a credential.
@@ -535,7 +570,7 @@ func (c contextDocumentReport) renderTable(w io.Writer) error {
 		return err
 	}
 	for _, note := range c.Notes {
-		if _, err := fmt.Fprintf(w, "\n%s\n", note); err != nil {
+		if _, err := fmt.Fprintf(w, "\n%s\n", output.Hint(w, note)); err != nil {
 			return err
 		}
 	}
@@ -610,7 +645,10 @@ type reportable interface {
 // renderContext writes one result as JSON or as a labelled field table.
 func renderContext(w io.Writer, mode output.Mode, value reportable) error {
 	if mode == output.ModeJSON {
-		return encodeContextJSON(w, value)
+		if stepper, ok := value.(nextStepper); ok {
+			return encodeJSONWithNext(w, value, stepper.next())
+		}
+		return encodeJSON(w, value)
 	}
 	if err := output.Fields(w, value.fields()); err != nil {
 		return err
@@ -627,13 +665,23 @@ type nextStepper interface {
 	next() string
 }
 
-// encodeContextJSON writes one result as an indented JSON document.
-func encodeContextJSON(w io.Writer, value any) error {
+// encodeJSON writes one result as an indented JSON document.
+func encodeJSON(w io.Writer, value any) error {
+	return encodeJSONWithNext(w, value, "")
+}
+
+// encodeJSONWithNext writes one result as an indented JSON document, with the
+// commands its next step names as a next member when it names any (ADR 0023).
+func encodeJSONWithNext(w io.Writer, value any, next string) error {
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return fmt.Errorf("app: cannot encode the context result: %w", err)
+		return fmt.Errorf("app: cannot encode the result: %w", err)
 	}
-	_, err = fmt.Fprintf(w, "%s\n", output.RenameJSON(encoded, output.NameOf(w)))
+	document, err := output.WithNext(w, append(output.RenameJSON(encoded, output.NameOf(w)), '\n'), next)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(document)
 	return err
 }
 
@@ -654,12 +702,12 @@ func (s Shell) explainWriteRefusal(stateRoot string, err error) error {
 		return err
 	}
 	return problem.New(problem.CategoryUsage, typed.Code,
-		fmt.Sprintf("the WSO2 CLI context document at %s is schema version 1, "+
+		fmt.Sprintf("the Choreo CLI context document at %s is schema version 1, "+
 			"which this shell reads but does not write", contexts.Path(stateRoot))).
-		WithRecovery(fmt.Sprintf("wso2 context list and wso2 context current still read it as it is. "+
+		WithRecovery(fmt.Sprintf("choreo context list and choreo context current still read it as it is. "+
 			"To write, move the file aside; the shell then starts a fresh schema version %d "+
-			"document. Nothing is converted, so declare the contexts again with wso2 context "+
-			"create or wso2 context apply -f <file>.", contexts.SchemaVersion))
+			"document. Nothing is converted, so declare the contexts again with choreo context "+
+			"create or choreo context apply -f <file>.", contexts.SchemaVersion))
 }
 
 // declaresContext reports whether the document already names this context.
@@ -670,11 +718,11 @@ func declaresContext(document contexts.Document, name string) bool {
 
 // contextExists refuses to replace a context that is already there.
 func contextExists(name string) problem.Problem {
-	return problem.New(problem.CategoryUsage, "contexts.context_exists",
+	return problem.New(problem.CategoryConflict, "contexts.context_exists",
 		fmt.Sprintf("a context named %q is already configured", name)).
-		WithRecovery("Choose another name, or run wso2 context list to see what is configured. " +
-			"Creating a context never replaces one; wso2 context apply -f <file> replaces a context " +
-			"by name.")
+		WithRecovery("Choose another name, or run choreo context list to see what is configured. " +
+			"Creating a context never replaces one; to replace one by name, run " +
+			"choreo context apply -f <file>.")
 }
 
 // selectionMark marks the row a command would run against.

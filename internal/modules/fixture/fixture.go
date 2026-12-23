@@ -20,7 +20,7 @@
 // This package is deliberately test infrastructure and is not reachable from
 // any shell command: the architecture proof has no public unverified
 // local-install command. Every function requires an explicit store root and
-// refuses to write to a developer's real WSO2 state.
+// refuses to write to a developer's real Choreo state.
 package fixture
 
 import (
@@ -32,6 +32,7 @@ import (
 	"github.com/wso2/wso2-cli/internal/modules"
 	"github.com/wso2/wso2-cli/internal/state"
 	"github.com/wso2/wso2-cli/sdk/commandtree"
+	"github.com/wso2/wso2-cli/sdk/protocol"
 )
 
 // Module describes one module installation to create.
@@ -41,7 +42,7 @@ type Module struct {
 	// Version is the module's release version and its version directory name.
 	Version string
 	// ExecutableName is the executable's name inside the version directory.
-	// It defaults to "wso2-module-<namespace>".
+	// It defaults to "choreo-module-<namespace>".
 	ExecutableName string
 	// SourcePath is a built executable to copy. When empty, Contents is
 	// written instead.
@@ -52,10 +53,11 @@ type Module struct {
 	// accepts every shell version, including a prerelease development build.
 	ShellRange string
 	// ProtocolVersions are the supported protocol versions. They default to
-	// protocol 1, which is the older end of the shell's window. An
-	// installation whose executable is a real module built against the SDK
-	// must set what that build speaks instead, because the receipt has to
-	// agree with the executable at the handshake.
+	// the older end of the shell's window (OldestProtocol), so a fixture
+	// stays launchable across a protocol bump. An installation whose
+	// executable is a real module built against the SDK must set what that
+	// build speaks instead, because the receipt has to agree with the
+	// executable at the handshake.
 	ProtocolVersions []int
 	// OS and Arch default to the running platform.
 	OS   string
@@ -65,7 +67,7 @@ type Module struct {
 	AuthAudiences []string
 	AuthScopes    []string
 	// Product is the product descriptor the receipt carries, for tests of
-	// wso2 <namespace> connect. nil installs a module that declares none.
+	// choreo <namespace> connect. nil installs a module that declares none.
 	Product *modules.ProductDescriptor
 	// ExecutablePathOverride replaces the receipt's executable path without
 	// changing where the executable is written. Tests use it to prove that a
@@ -229,7 +231,7 @@ func TamperExecutable(storeRoot, namespace, version, executableName string, cont
 
 func (m Module) withDefaults() Module {
 	if m.ExecutableName == "" {
-		m.ExecutableName = "wso2-module-" + m.Namespace
+		m.ExecutableName = "choreo-module-" + m.Namespace
 	}
 	if m.ShellRange == "" {
 		// A prerelease sorts below its own release, so ">=0.0.0" would reject
@@ -237,7 +239,7 @@ func (m Module) withDefaults() Module {
 		m.ShellRange = ">=0.0.0-0"
 	}
 	if len(m.ProtocolVersions) == 0 {
-		m.ProtocolVersions = []int{1}
+		m.ProtocolVersions = []int{OldestProtocol()}
 	}
 	if m.OS == "" {
 		m.OS = runtime.GOOS
@@ -259,7 +261,7 @@ func guardedStore(storeRoot string) (modules.Store, error) {
 	return modules.NewStore(storeRoot), nil
 }
 
-// guardIsolatedRoot refuses to install anywhere that could be real WSO2 state,
+// guardIsolatedRoot refuses to install anywhere that could be real Choreo state,
 // so a mistaken test can never modify a developer's configuration.
 func guardIsolatedRoot(storeRoot string) error {
 	if storeRoot == "" {
@@ -269,4 +271,13 @@ func guardIsolatedRoot(storeRoot string) error {
 		return fmt.Errorf("fixture: %w", err)
 	}
 	return nil
+}
+
+// OldestProtocol is the oldest protocol version the shell built from this
+// checkout still speaks: the older end of protocol.Window. A fixture that
+// speaks it is launchable, and a fake module whose handshake offers it
+// matches the receipt the fixture wrote.
+func OldestProtocol() int {
+	window := protocol.Window()
+	return window[len(window)-1]
 }

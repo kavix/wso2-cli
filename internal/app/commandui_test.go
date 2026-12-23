@@ -33,7 +33,7 @@ import (
 )
 
 func TestCommandNamesAreDerivedFromTheShellCommandTree(t *testing.T) {
-	if got, want := app.CommandNames(), []string{"completion", "config", "context", "doctor", "help", "login", "logout", "module", "org", "product", "version", "whoami"}; !slices.Equal(got, want) {
+	if got, want := app.CommandNames(), []string{"completion", "config", "context", "doctor", "github", "help", "login", "logout", "module", "org", "product", "project", "skill", "version", "whoami"}; !slices.Equal(got, want) {
 		t.Errorf("CommandNames() = %v, want %v", got, want)
 	}
 }
@@ -51,7 +51,7 @@ func TestHelpListsEveryShellCommand(t *testing.T) {
 	// product, and a help page that advertised it would teach the word the
 	// deprecation exists to retire. It still resolves, which
 	// TestTheProductCommandReplacesModuleAndModuleStaysAsAnAlias proves.
-	for _, command := range []string{"completion", "config", "context", "doctor", "help", "login", "logout", "org", "product", "version", "whoami"} {
+	for _, command := range []string{"completion", "config", "context", "doctor", "help", "login", "logout", "org", "product", "project", "skill", "version", "whoami"} {
 		if !strings.Contains(out.String(), command) {
 			t.Errorf("help does not list the %q command:\n%s", command, out)
 		}
@@ -73,7 +73,7 @@ func TestACommandDescribesItsOwnFlags(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
 	if !strings.Contains(out.String(), "module") {
-		t.Fatalf("wso2 product --help does not describe the command:\n%s", out)
+		t.Fatalf("choreo product --help does not describe the command:\n%s", out)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestAMisspelledCommandSuggestsTheClosestOne(t *testing.T) {
 	if !strings.Contains(errOut.String(), "Did you mean") {
 		t.Fatalf("stderr offers no suggestion for the typo:\n%s", errOut)
 	}
-	if !strings.Contains(errOut.String(), "wso2 version") {
+	if !strings.Contains(errOut.String(), "choreo version") {
 		t.Fatalf("stderr does not suggest the version command:\n%s", errOut)
 	}
 }
@@ -98,10 +98,10 @@ func TestAMisspelledCommandSuggestsTheClosestOne(t *testing.T) {
 // which never enter Cobra's tree.
 func TestAMisspelledProductNamespaceSuggestsTheInstalledOne(t *testing.T) {
 	for _, test := range []struct{ typed, want string }{
-		{"refrence", "Did you mean `wso2 reference`?"},
-		{"ref", "Did you mean `wso2 reference`?"},
-		{"idenity", "Did you mean `wso2 identity`?"},
-		{"contxt", "Did you mean `wso2 context`?"},
+		{"refrence", "Did you mean `choreo reference`?"},
+		{"ref", "Did you mean `choreo reference`?"},
+		{"idenity", "Did you mean `choreo identity`?"},
+		{"contxt", "Did you mean `choreo context`?"},
 	} {
 		t.Run(test.typed, func(t *testing.T) {
 			shell, _, errOut := newShell(t)
@@ -125,10 +125,10 @@ func TestAMisspelledProductNamespaceSuggestsTheInstalledOne(t *testing.T) {
 // tree, so a user who left out the namespace is told which one it belongs to.
 func TestAProductCommandTypedWithoutItsNamespaceSuggestsTheNamespace(t *testing.T) {
 	for _, test := range []struct{ typed, want, not string }{
-		{"status", "Did you mean `wso2 reference status`?", ""},
-		{"stauts", "Did you mean `wso2 reference status`?", ""},
+		{"status", "Did you mean `choreo reference status`?", ""},
+		{"stauts", "Did you mean `choreo reference status`?", ""},
 		// A close product command is not offered beside a close shell command.
-		{"vesion", "Did you mean `wso2 version`?", "wso2 reference versions"},
+		{"vesion", "Did you mean `choreo version`?", "choreo reference versions"},
 	} {
 		t.Run(test.typed, func(t *testing.T) {
 			shell, _, errOut := newShell(t)
@@ -312,7 +312,7 @@ func TestAShellFlagBeforeAProductNamespaceIsHonored(t *testing.T) {
 				t.Fatalf("exit code = %d, want the module process class %d; stdout: %s stderr: %s",
 					code, exit.ModuleProcess, out, errOut)
 			}
-			if strings.Contains(out.String(), "Usage: wso2") {
+			if strings.Contains(out.String(), "Usage: choreo") {
 				t.Fatalf("the shell showed help instead of dispatching the namespace:\n%s", out)
 			}
 		})
@@ -343,15 +343,13 @@ func TestAModuleFlagBeginningWithTheOutputShorthandIsNotClaimed(t *testing.T) {
 // TestAShellFlagACommandCannotActOnIsRefused proves a flag is never silently
 // ignored.
 //
-// The shell declares its common flags once on the root, but not every built-in
-// can act on all of them: version renders fixed output and the module lifecycle
-// commands select no context. A value accepted and then dropped is worse than a
-// refusal, because the user believes it took effect.
+// The shell declares --context on the root for product namespaces, but version
+// and the module lifecycle commands select no context. A value accepted and then
+// dropped is worse than a refusal, because the user believes it took effect.
+// --output and --no-input are not refused anywhere: every command honors them.
 func TestAShellFlagACommandCannotActOnIsRefused(t *testing.T) {
 	for _, args := range [][]string{
-		{"--output", "json", "version"},
-		{"version", "--output", "json"},
-		{"--output", "json", "module", "list"},
+		{"--context", "prod", "version"},
 		{"--context", "prod", "module", "list"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -450,27 +448,27 @@ func TestEveryCommandFamilyAnswersABareNameWithHelp(t *testing.T) {
 			shell, out, errOut := newShell(t)
 
 			if code := shell.Run([]string{family}); code != 0 {
-				t.Fatalf("wso2 %s exited %d, want 0: naming a family without a "+
+				t.Fatalf("choreo %s exited %d, want 0: naming a family without a "+
 					"subcommand is an incomplete command, not a failed one; stderr: %s",
 					family, code, errOut)
 			}
 			// Help is a result, so it belongs on stdout. Writing it to stderr
 			// would keep it out of a pipe and read as diagnostic output.
 			if out.Len() == 0 {
-				t.Fatalf("wso2 %s printed nothing to stdout; stderr: %s", family, errOut)
+				t.Fatalf("choreo %s printed nothing to stdout; stderr: %s", family, errOut)
 			}
 			if strings.Contains(out.String(), "error:") {
-				t.Errorf("wso2 %s calls itself an error:\n%s", family, out)
+				t.Errorf("choreo %s calls itself an error:\n%s", family, out)
 			}
 			// The guidance that used to be the refusal's recovery line is the
 			// family's Long, so the help still points at the family's own
 			// subcommands. A help body that names none leaves the user exactly
 			// where they started.
-			if !strings.Contains(out.String(), "wso2 "+family+" ") {
-				t.Errorf("wso2 %s help does not point at one of its own subcommands:\n%s", family, out)
+			if !strings.Contains(out.String(), "choreo "+family+" ") {
+				t.Errorf("choreo %s help does not point at one of its own subcommands:\n%s", family, out)
 			}
 			if !strings.Contains(out.String(), subcommand) {
-				t.Errorf("wso2 %s help does not name its %q subcommand:\n%s", family, subcommand, out)
+				t.Errorf("choreo %s help does not name its %q subcommand:\n%s", family, subcommand, out)
 			}
 		})
 	}
@@ -490,65 +488,52 @@ func TestEveryCommandFamilyRefusesAnUnknownSubcommand(t *testing.T) {
 			shell, _, errOut := newShell(t)
 
 			if code := shell.Run([]string{family, "nosuchsubcommand"}); code != exit.Usage {
-				t.Fatalf("wso2 %s nosuchsubcommand exited %d, want the usage class %d: "+
+				t.Fatalf("choreo %s nosuchsubcommand exited %d, want the usage class %d: "+
 					"exit 0 tells a script the typo worked; stderr: %s",
 					family, code, exit.Usage, errOut)
 			}
 			if !strings.Contains(errOut.String(), "shell.unknown_command") {
-				t.Errorf("wso2 %s nosuchsubcommand does not report shell.unknown_command:\n%s", family, errOut)
+				t.Errorf("choreo %s nosuchsubcommand does not report shell.unknown_command:\n%s", family, errOut)
 			}
 			// writeProblem (internal/output/output.go) renders the message on
 			// its own first line as "error: ... (code)" and, only when one is
 			// set, the recovery on the line below as "  <recovery>". Split on
 			// the first newline so the recovery assertion below cannot be
 			// satisfied by the message line, which already contains
-			// "wso2 <family> " as part of its own text.
+			// "choreo <family> " as part of its own text.
 			lines := strings.SplitN(errOut.String(), "\n", 2)
 			if len(lines) < 2 || strings.TrimSpace(lines[1]) == "" {
-				t.Fatalf("wso2 %s did not print recovery guidance below its message:\n%s", family, errOut)
+				t.Fatalf("choreo %s did not print recovery guidance below its message:\n%s", family, errOut)
 			}
 			// A refusal that does not name one of the family's own
 			// subcommands leaves the user exactly where they started; a stub
 			// like "Sorry." would satisfy a bare line-count check, so pin the
 			// documented promise instead (docs/reference/commands.md).
-			if !strings.Contains(lines[1], "wso2 "+family+" ") {
-				t.Errorf("wso2 %s recovery does not point at one of its own subcommands:\n%s", family, errOut)
+			if !strings.Contains(lines[1], "choreo "+family+" ") {
+				t.Errorf("choreo %s recovery does not point at one of its own subcommands:\n%s", family, errOut)
 			}
 		})
 	}
 }
 
-// TestBothSpellingsOfARefusedFlagAgree pins #154: a shell flag a command does
-// not declare is refused the same way whether it is written long or short.
-//
-// pflag words the two failures differently — "unknown flag: --output" against
-// "unknown shorthand flag: 'o' in -o" — and unknownFlagName read only the
-// first. So the long spelling reached the shell's own refusal and the short one
-// fell through to the verbatim parser message, giving one request two problem
-// codes and leaking pflag's vocabulary into user-facing text. The recovery
-// differed too: the long form named the command's own help, the short form
-// named the whole shell tree.
-func TestBothSpellingsOfARefusedFlagAgree(t *testing.T) {
+// TestBothSpellingsOfOutputAgree pins #154's other half now that every
+// command takes --output: the long and the short spelling render the same.
+func TestBothSpellingsOfOutputAgree(t *testing.T) {
 	for _, command := range [][]string{
 		{"version"},
-		{"login"},
 		{"module", "list"},
-		{"module", "available"},
 	} {
 		t.Run(strings.Join(command, " "), func(t *testing.T) {
-			long := runForStderr(t, append(append([]string{}, command...), "--output", "json"))
-			short := runForStderr(t, append(append([]string{}, command...), "-o", "json"))
-
-			if long != short {
-				t.Errorf("the two spellings of --output are refused differently:\n"+
-					"  --output: %s\n  -o      : %s", long, short)
+			render := func(spelling ...string) string {
+				shell, out, errOut := newShell(t)
+				t.Setenv(catalog.OriginEnvVar, unreachableCatalogOrigin(t))
+				if code := shell.Run(append(append([]string{}, command...), spelling...)); code != exit.OK {
+					t.Fatalf("exit %d: %s", code, errOut)
+				}
+				return out.String()
 			}
-			if !strings.Contains(short, "shell.unsupported_flag") {
-				t.Errorf("-o is not reported as an unsupported shell flag:\n%s", short)
-			}
-			// pflag's own wording must not survive into what the user reads.
-			if strings.Contains(short, "unknown shorthand flag") {
-				t.Errorf("the refusal leaks pflag's wording:\n%s", short)
+			if long, short := render("--output", "json"), render("-o", "json"); long != short {
+				t.Errorf("the two spellings render differently:\n  --output: %s\n  -o      : %s", long, short)
 			}
 		})
 	}
@@ -576,7 +561,7 @@ func runForStderr(t *testing.T, args []string) string {
 	t.Helper()
 	shell, _, errOut := newShell(t)
 	if code := shell.Run(args); code != exit.Usage {
-		t.Fatalf("wso2 %s exited %d, want the usage class %d; stderr: %s",
+		t.Fatalf("choreo %s exited %d, want the usage class %d; stderr: %s",
 			strings.Join(args, " "), code, exit.Usage, errOut)
 	}
 	return errOut.String()
@@ -608,10 +593,10 @@ func stable(namespace, title string) catalog.IndexModule {
 // release's catalog copy describes the built-in origin only. Once the
 // "catalog-origin" preference points the shell at another catalog, a product
 // that copy names may not be published there, so help lists what is installed
-// and advertises nothing wso2 product install could then fail to find.
+// and advertises nothing choreo product install could then fail to find.
 func TestHelpOmitsReleasedProductsUnderAConfiguredCatalogOrigin(t *testing.T) {
 	shell, out, errOut := newShell(t)
-	releasedWith(&shell, stable("api", "API Platform"), stable("reference", "Reference Product"))
+	releasedWith(&shell, stable("api", "API Management"), stable("reference", "Reference Product"))
 	installFixture(t, shell, fixture.Module{Namespace: "api", Version: "0.1.0"})
 	if code := shell.Run([]string{"config", "set", "catalog-origin", "https://example.test/catalog"}); code != exit.OK {
 		t.Fatalf("config set exited %d; stderr: %s", code, errOut)
@@ -624,13 +609,14 @@ func TestHelpOmitsReleasedProductsUnderAConfiguredCatalogOrigin(t *testing.T) {
 	if strings.Contains(out.String(), "Reference Product") || strings.Contains(out.String(), "not installed") {
 		t.Errorf("help advertises a product from the release's copy under a configured origin:\n%s", out)
 	}
-	if !strings.Contains(out.String(), "API Platform") {
+	if !strings.Contains(out.String(), "API Management") {
 		t.Errorf("help dropped the released title of an installed product:\n%s", out)
 	}
 }
 
 // TestHelpGroupsCoreProductAndOtherCommands pins the root page ADR 0015 asks
-// for: what a machine can reach, before anything is installed. The products a
+// for: what a machine can reach, before anything is installed, opened by the
+// three commands a new machine runs in order. The products a
 // release knows about sit between the shell commands a user starts with and the
 // ones they reach for later, each named by its title and marked when this
 // machine has not installed it. A product installed without being in the
@@ -639,7 +625,7 @@ func TestHelpOmitsReleasedProductsUnderAConfiguredCatalogOrigin(t *testing.T) {
 func TestHelpGroupsCoreProductAndOtherCommands(t *testing.T) {
 	shell, out, errOut := newShell(t)
 	releasedWith(&shell,
-		stable("api", "API Platform"), stable("identity", "Identity"))
+		stable("api", "API Management"), stable("identity", "Identity"))
 	installFixture(t, shell, fixture.Module{Namespace: "identity", Version: "0.1.0"})
 	installFixture(t, shell, fixture.Module{
 		Namespace: "reference", Version: "0.1.0", CommandTree: referenceTree(),
@@ -648,18 +634,26 @@ func TestHelpGroupsCoreProductAndOtherCommands(t *testing.T) {
 	if code := shell.Run([]string{"help"}); code != exit.OK {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
-	const want = `Usage: wso2 <command> [arguments]
+	const want = `Usage: choreo <command> [arguments]
+
+Start here
+   choreo login                         Log in to the selected context.
+   choreo product install <product>     Install a product's commands.
+   choreo <product> status              Check the product is reachable and what to run first.
 
 Core commands
    context       Set up, select, and inspect the contexts commands run against.
+   github        Connect GitHub to the Choreo Cloud organization.
    login         Log in to the selected context, or create one when an issuer is named.
    logout        End the selected context's session.
    org           Show and change the organization the selected context runs within.
-   product       Install, list, and update the WSO2 product CLIs from the catalog.
+   product       Install, list, and update the Choreo product CLIs from the catalog.
+   project       Select, create, and delete Choreo Cloud projects.
+   skill         Install, update, and delete the choreo-cli skill for your coding agents.
    whoami        Show who is signed in, to which context, and with what session.
 
 Product commands
-   api           API Platform (not installed)
+   api           API Management (not installed)
    identity      Identity
    reference     Explore the reference product.
 
@@ -673,11 +667,12 @@ Other commands
 Flags
       --context string   Use the named context instead of the selected one.
   -h, --help             Show help for a command.
+      --no-input         Refuse rather than prompt, open a browser, or wait for a person.
   -o, --output string    Render results as table or json. (default "table")
       --verbose          Write diagnostics about what the shell attempted to stderr.
 
-Run wso2 <product> --help to see an installed product's commands.
-Run wso2 product install <product> to install one marked not installed.
+Run choreo <product> --help to see an installed product's commands.
+Run choreo product install <product> to install one marked not installed.
 `
 	if out.String() != want {
 		t.Errorf("help rendered\n%s\nwant\n%s", out, want)
@@ -695,20 +690,20 @@ func TestHelpSaysWhenNoModuleIsInstalled(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
 	const want = "\nProduct commands\n" +
-		"   No products are installed. Run wso2 product list to see what can be.\n\nOther commands\n"
+		"   No products are installed. Run choreo product list to see what can be.\n\nOther commands\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("help does not say no products are installed:\n%s", out)
 	}
 }
 
 // TestHelpOmitsAProductWithNoStableRelease proves help never advertises a
-// product wso2 product install would then fail to find: install selects the
+// product choreo product install would then fail to find: install selects the
 // stable channel, so a product the copy knows only as a prerelease is left out
 // rather than marked.
 func TestHelpOmitsAProductWithNoStableRelease(t *testing.T) {
 	shell, out, errOut := newShell(t)
 	releasedWith(&shell,
-		catalog.IndexModule{Namespace: "api", Title: "API Platform",
+		catalog.IndexModule{Namespace: "api", Title: "API Management",
 			Channels: []catalog.IndexChannel{{Channel: catalog.ChannelStable, Version: "1.0.0"}}},
 		catalog.IndexModule{Namespace: "agent", Title: "Agent Platform",
 			Channels: []catalog.IndexChannel{{Channel: catalog.ChannelPrerelease, Version: "0.1.0-rc.1"}}})
@@ -731,12 +726,12 @@ func TestHelpSaysWhenItCannotTellWhatIsInstalled(t *testing.T) {
 	t.Setenv(state.RootEnvVar, "relative/not-absolute")
 	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
 	shell := app.Shell{Streams: output.Streams{Out: out, Err: errOut}}
-	releasedWith(&shell, stable("api", "API Platform"))
+	releasedWith(&shell, stable("api", "API Management"))
 
 	if code := shell.Run([]string{"help"}); code != exit.OK {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
-	if !strings.Contains(out.String(), "   api           API Platform\n") {
+	if !strings.Contains(out.String(), "   api           API Management\n") {
 		t.Errorf("help does not list the released product unmarked:\n%s", out)
 	}
 	if !strings.Contains(out.String(), "The installed products could not be read, so none is marked.\n") {
@@ -776,7 +771,7 @@ func TestHelpStillRendersWhenTheStateRootIsUnusable(t *testing.T) {
 }
 
 // TestHelpForAnInstalledNamespaceRendersTheModulesDeclaredHelp proves
-// wso2 help <namespace> answers the same page wso2 <namespace> --help does,
+// choreo help <namespace> answers the same page choreo <namespace> --help does,
 // instead of the root page it used to print.
 func TestHelpForAnInstalledNamespaceRendersTheModulesDeclaredHelp(t *testing.T) {
 	shell, out, errOut := newShell(t)
@@ -787,7 +782,7 @@ func TestHelpForAnInstalledNamespaceRendersTheModulesDeclaredHelp(t *testing.T) 
 	if code := shell.Run([]string{"help", "reference"}); code != exit.OK {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
-	if !strings.Contains(out.String(), "wso2 reference") {
+	if !strings.Contains(out.String(), "choreo reference") {
 		t.Errorf("the page is not about the reference namespace:\n%s", out)
 	}
 	if !strings.Contains(out.String(), "status") {
@@ -799,7 +794,7 @@ func TestHelpForAnInstalledNamespaceRendersTheModulesDeclaredHelp(t *testing.T) 
 }
 
 // TestHelpForANamespaceSubcommandRendersThatCommandsPage proves the topic walk
-// goes below the namespace, so wso2 help reference status is the status page.
+// goes below the namespace, so choreo help reference status is the status page.
 func TestHelpForANamespaceSubcommandRendersThatCommandsPage(t *testing.T) {
 	shell, out, errOut := newShell(t)
 	installFixture(t, shell, fixture.Module{
@@ -809,7 +804,7 @@ func TestHelpForANamespaceSubcommandRendersThatCommandsPage(t *testing.T) {
 	if code := shell.Run([]string{"help", "reference", "status"}); code != exit.OK {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
-	if !strings.Contains(out.String(), "wso2 reference status") {
+	if !strings.Contains(out.String(), "choreo reference status") {
 		t.Errorf("the page is not about the status command:\n%s", out)
 	}
 	if !strings.Contains(out.String(), "Report the product status.") {
@@ -826,7 +821,7 @@ func TestHelpForAShellCommandStillRendersItsOwnPage(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
 	}
 	if !strings.Contains(out.String(), "install") {
-		t.Errorf("wso2 help module does not describe the module family:\n%s", out)
+		t.Errorf("choreo help module does not describe the module family:\n%s", out)
 	}
 }
 
@@ -845,13 +840,13 @@ func TestHelpForAnUnknownTopicIsRefusedLikeAnyUnknownCommand(t *testing.T) {
 
 // TestHelpForAShellCommandRefusesALeftoverWord proves a word Find could not
 // place below a shell command is refused rather than shrugged into the
-// resolved command's page — wso2 help config bogus must not render config's
-// help and report success, for the same reason wso2 help bogus must not.
+// resolved command's page — choreo help config bogus must not render config's
+// help and report success, for the same reason choreo help bogus must not.
 func TestHelpForAShellCommandRefusesALeftoverWord(t *testing.T) {
 	stderr := runForStderr(t, []string{"help", "config", "bogus"})
 
 	if !strings.Contains(stderr, "shell.unknown_command") ||
-		!strings.Contains(stderr, `"bogus" is not a wso2 config subcommand`) {
+		!strings.Contains(stderr, `"bogus" is not a choreo config subcommand`) {
 		t.Errorf("a leftover help word is not refused as an unknown subcommand:\n%s", stderr)
 	}
 }
@@ -873,6 +868,68 @@ func TestHelpForAnUnknownProductSubcommandIsRefused(t *testing.T) {
 	}
 }
 
+// groupedReferenceTree is the reference product with a group that runs nothing
+// and holds actions, the shape the shell was shrugging an unknown word into.
+func groupedReferenceTree() commandtree.Tree {
+	return commandtree.New([]commandtree.Command{
+		{Path: nil, Short: "Explore the reference product."},
+		{Path: []string{"api"}, Short: "Read and design the APIs."},
+		{Path: []string{"api", "list"}, Runnable: true, Short: "List the APIs."},
+		{Path: []string{"api", "create"}, Runnable: true, Short: "Create an API."},
+	})
+}
+
+// TestAnUnknownActionUnderAProductGroupIsRefused proves the walk refuses a word
+// below a group the same way it refuses one below the namespace, on both the
+// invoking and the help paths. Before this, "api lst" printed the api group's
+// page and exited 0, which docs/guides/command-design.md says an unknown
+// command must never do.
+func TestAnUnknownActionUnderAProductGroupIsRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"reference", "api", "lst"},
+		{"help", "reference", "api", "lst"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			shell, out, errOut := newShell(t)
+			installFixture(t, shell, fixture.Module{
+				Namespace: "reference", Version: "0.1.0", CommandTree: groupedReferenceTree(),
+			})
+
+			if code := shell.Run(args); code != exit.Usage {
+				t.Fatalf("exit code = %d, want the usage class %d; stdout: %s stderr: %s",
+					code, exit.Usage, out, errOut)
+			}
+			if !strings.Contains(errOut.String(), "shell.unknown_product_command") ||
+				!strings.Contains(errOut.String(), `"lst"`) {
+				t.Errorf("the unknown action is not named:\n%s", errOut)
+			}
+			if !strings.Contains(errOut.String(), "choreo reference api list") {
+				t.Errorf("the nearest action is not offered:\n%s", errOut)
+			}
+			if out.Len() != 0 {
+				t.Errorf("the group's help page was printed anyway:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestABareProductGroupStillListsItsActions pins what the refusal must not
+// take away: a group named with nothing after it has nothing to run, and its
+// actions are the useful answer, exiting 0.
+func TestABareProductGroupStillListsItsActions(t *testing.T) {
+	shell, out, errOut := newShell(t)
+	installFixture(t, shell, fixture.Module{
+		Namespace: "reference", Version: "0.1.0", CommandTree: groupedReferenceTree(),
+	})
+
+	if code := shell.Run([]string{"reference", "api"}); code != exit.OK {
+		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exit.OK, errOut)
+	}
+	if !strings.Contains(out.String(), "list") || !strings.Contains(out.String(), "create") {
+		t.Errorf("the group's actions are not listed:\n%s", out)
+	}
+}
+
 // TestHelpAboutAnUndeclaredModuleIsRefusedTruthfully pins F6's help-command
 // half: a module installed from a build that predates command-tree declaration
 // has no declaration to answer from, and the shell says that instead of
@@ -887,7 +944,7 @@ func TestHelpAboutAnUndeclaredModuleIsRefusedTruthfully(t *testing.T) {
 	if !strings.Contains(errOut.String(), "shell.module_help_undeclared") {
 		t.Errorf("the missing declaration is not named:\n%s", errOut)
 	}
-	if !strings.Contains(errOut.String(), "wso2 product install reference --channel stable") {
+	if !strings.Contains(errOut.String(), "choreo product install reference --channel stable") {
 		t.Errorf("the recovery does not point at a build that declares its commands:\n%s", errOut)
 	}
 }

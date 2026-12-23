@@ -53,6 +53,10 @@ type Request struct {
 	// Resource is the resource identifier of the API the access is for, read
 	// only with contexts.APIRecord.
 	Resource string
+	// recordScopes marks Scopes as filled in from the record because the
+	// module named none: such a request asks for whatever the record allows,
+	// so a session source may narrow it to what the sign-in was granted.
+	recordScopes bool
 }
 
 // Grant is the access the shell issues.
@@ -132,7 +136,7 @@ type Broker struct {
 	// EstablishSession obtains a product's own session when a command finds
 	// none, and again when the issuer will not renew the one it has. The shell
 	// supplies it with the login flow; nil refuses with auth.session_required.
-	// It is never asked for the login session itself: that is wso2 login's, and
+	// It is never asked for the login session itself: that is choreo login's, and
 	// a command that finds none is told to run it.
 	//
 	// A hook that may not open a browser returns BrowserUnavailable rather than
@@ -175,6 +179,7 @@ func (b *Broker) Acquire(request Request) (Grant, error) {
 	if len(request.Scopes) == 0 {
 		_, scopes := b.recorded(request)
 		request.Scopes = slices.Clone(scopes)
+		request.recordScopes = true
 	}
 	if err := b.checkDeclared(request); err != nil {
 		return Grant{}, err
@@ -272,7 +277,7 @@ func (b *Broker) checkDeclared(request Request) error {
 				fmt.Sprintf("the %q module asked for a permission neither its installation nor the "+
 					"context's product entry declares", b.namespace()),
 				"Reinstall the module, or record the permission on this context's product entry "+
-					"with wso2 context product add --scopes <list> --replace. The shell grants only the permissions "+
+					"with choreo context product add --scopes <list> --replace. The shell grants only the permissions "+
 					"a module receipt or the product entry declares.")
 		}
 	}
@@ -446,15 +451,19 @@ func (b BrowserUnavailable) Error() string {
 func SessionRequired(record, product string) Denial {
 	return denial("auth.session_required",
 		fmt.Sprintf("the %q product has no session under this context yet", record),
-		fmt.Sprintf("Run wso2 login --only %s to authorize it, or wso2 login to authorize every product.",
+		fmt.Sprintf("Run choreo login --only %s to authorize it, or choreo login to authorize every product.",
 			product))
 }
 
 // denial reports a broker refusal the module and the user can both be told in
-// full. Every refusal is in the authentication class, so automation can tell an
+// full. A refusal is in the authentication class, so automation can tell an
 // access failure from a product failure by exit code alone.
 func denial(code, message, recovery string) Denial {
-	return Denial{
-		Problem: problem.New(problem.CategoryAuthPolicy, code, message).WithRecovery(recovery),
-	}
+	return categorizedDenial(problem.CategoryAuthPolicy, code, message, recovery)
+}
+
+// categorizedDenial is a denial whose cause is not access policy: an issuer
+// that gave no answer is unreachable, not refused (ADR 0023).
+func categorizedDenial(category problem.Category, code, message, recovery string) Denial {
+	return Denial{Problem: problem.New(category, code, message).WithRecovery(recovery)}
 }

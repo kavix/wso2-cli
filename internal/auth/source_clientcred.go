@@ -51,6 +51,9 @@ type clientCredentialsSource struct {
 	// issuer is where the grant is presented: the account's own issuer, or
 	// the product's own issuer when the product is reached through a grant.
 	issuer string
+	// issuerID is the issuer identifier the account declares its issuer
+	// names, empty when it names itself or issuer is a grant's own.
+	issuerID string
 	// clientID is the OAuth client presented at issuer: the account's own,
 	// or the product's own when the product records a credential of its own.
 	clientID string
@@ -76,7 +79,7 @@ type clientCredentialsSource struct {
 func (s clientCredentialsSource) mint(request Request, now time.Time) (Grant, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), grantDeadline)
 	defer cancel()
-	endpoint, err := tokenEndpoint(ctx, s.client, s.issuer)
+	endpoint, err := tokenEndpoint(ctx, s.client, s.issuer, s.issuerID)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -140,7 +143,7 @@ func (s clientCredentialsSource) refusedGrant(err error, sent string) error {
 			narrowingRecovery)
 	case errors.As(err, &refusal) && refusal.rejectedClient():
 		// A rotated or mistyped secret. It is never reported as a login to
-		// run: wso2 login refuses this kind of identity outright, so pointing
+		// run: choreo login refuses this kind of identity outright, so pointing
 		// there would leave the user with nothing to do.
 		return Denial{
 			Problem: problem.New(problem.CategoryAuthPolicy, "auth.credential_unavailable",
@@ -152,6 +155,12 @@ func (s clientCredentialsSource) refusedGrant(err error, sent string) error {
 				"to a current secret for this context's OAuth client, then retry the command.",
 				s.secretVariable),
 		}
+	case errors.Is(err, errNoAccessToken):
+		return denial("auth.discovery_failed",
+			fmt.Sprintf("the identity provider's token response for the %q module carried no access token",
+				s.namespace),
+			"The identity provider answered the token request without an access token. Check the "+
+				"identity provider's logs for why, then retry.")
 	case errors.As(err, &refusal):
 		// The deployment answered, and its answer is not one the shell can
 		// classify. Reporting it as a credential to correct or a registration
