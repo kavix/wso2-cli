@@ -549,23 +549,28 @@ func TestAnInstallReportsThePinItCreatesAndThePinItClears(t *testing.T) {
 }
 
 // Concurrent installs of the same namespace serialize activation so the final
-// state matches exactly one install rather than a mixed state.
+// state matches exactly one install rather than a mixed state. The installs
+// target the same version so they share the .replaced directory; different
+// versions can pass this check even without the namespace lock.
 func TestConcurrentInstallsMatchExactlyOneInstall(t *testing.T) {
 	shell := buildShell(t)
 	origin := newCatalogOrigin(t, hostPlatformOptions(), catalogOlderStable, catalogStable)
 	stateRoot := isolatedStateRoot(t)
+	target := catalogNamespace + "@4.5.0"
+
+	if _, stderr, err := installModuleFrom(shell, stateRoot, origin.server.URL, target); err != nil {
+		t.Fatalf("initial install returned %v\nstderr:\n%s", err, stderr)
+	}
 
 	var group sync.WaitGroup
 	errs := make(chan error, 2)
-	targets := []string{catalogNamespace + "@4.4.0", catalogNamespace + "@4.5.0"}
-
-	for _, target := range targets {
+	for i := 0; i < 2; i++ {
 		group.Add(1)
-		go func(tgt string) {
+		go func() {
 			defer group.Done()
-			_, _, err := installModuleFrom(shell, stateRoot, origin.server.URL, tgt)
+			_, _, err := installModuleFrom(shell, stateRoot, origin.server.URL, target)
 			errs <- err
-		}(target)
+		}()
 	}
 
 	group.Wait()
@@ -578,7 +583,7 @@ func TestConcurrentInstallsMatchExactlyOneInstall(t *testing.T) {
 	}
 
 	active := installedVersion(t, stateRoot, catalogNamespace)
-	if active != "4.4.0" && active != "4.5.0" {
+	if active != "4.5.0" {
 		t.Fatalf("unexpected active version: %s", active)
 	}
 

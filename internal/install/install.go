@@ -42,6 +42,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/wso2/wso2-cli/internal/atomicfile"
 	"github.com/wso2/wso2-cli/internal/catalog"
@@ -49,7 +50,6 @@ import (
 	"github.com/wso2/wso2-cli/internal/modules"
 	"github.com/wso2/wso2-cli/internal/output"
 	"github.com/wso2/wso2-cli/sdk/problem"
-	"time"
 )
 
 // maxArchiveEntries and maxExtractedBytes bound what one archive may expand
@@ -227,7 +227,10 @@ const corruptedRecovery = "The download was corrupted or substituted. Try again;
 // installed executable to fetch its declaration tree, taking up to
 // declarationTimeout, so this deadline sits above that limit plus a margin
 // to allow healthy concurrent installs to succeed.
-const lockDeadline = 15 * time.Second
+//
+// It is a variable so a test can shorten the wait. Production code leaves the
+// default in place.
+var lockDeadline = 15 * time.Second
 
 // activate stages the verified archive, moves it into its immutable version
 // directory, writes the receipt and the version policy, and points the
@@ -351,7 +354,9 @@ func (i Installer) activate(ctx context.Context, namespace string, selection cat
 		return nil
 	})
 	if errors.Is(err, lockfile.ErrBusy) {
-		return storeFailure("locking the module namespace", err)
+		return problem.New(problem.CategoryModuleProcess, "modules.install_failed",
+			"another WSO2 CLI invocation is updating the product").
+			WithRecovery("Retry the command.")
 	}
 	var lockErr lockfile.Error
 	if errors.As(err, &lockErr) {

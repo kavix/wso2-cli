@@ -39,8 +39,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wso2/wso2-cli/internal/catalog"
+	"github.com/wso2/wso2-cli/internal/lockfile"
 	"github.com/wso2/wso2-cli/internal/modules"
 	"github.com/wso2/wso2-cli/sdk/problem"
 )
@@ -134,61 +136,110 @@ func TestAFailedWriteNamesWhatFailedAndNotHowItIsImplemented(t *testing.T) {
 
 func TestConcurrentInstallsActivateCleanlyMatchingExactlyOneInstall(t *testing.T) {
 	installer := pinFixtureInstaller(t)
-	var group sync.WaitGroup
-	errs := make(chan error, 2)
-	policies := []catalog.Policy{
-		{Version: "1.0.0"},
-		{Version: "1.1.0"},
+	if _, err := installer.Run(context.Background(), Request{
+		Namespace: fixtureNamespace,
+		Policy:    catalog.Policy{Version: "1.0.0"},
+	}); err != nil {
+		t.Fatalf("initial install of 1.0.0 failed: %v", err)
 	}
 
-	for _, policy := range policies {
-		group.Add(1)
-		go func(p catalog.Policy) {
-			defer group.Done()
-			_, err := installer.Run(context.Background(), Request{
-				Namespace: fixtureNamespace,
-				Policy:    p,
-			})
-			errs <- err
-		}(policy)
-	}
+	// Same-version reinstalls share the .replaced directory. Different versions
+	// never do, so a race between them can pass even without the namespace lock.
+	for round := 0; round < 20; round++ {
+		var group sync.WaitGroup
+		errs := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				_, err := installer.Run(context.Background(), Request{
+					Namespace: fixtureNamespace,
+					Policy:    catalog.Policy{Version: "1.0.0"},
+				})
+				errs <- err
+			}()
+		}
 
-	group.Wait()
-	close(errs)
+		group.Wait()
+		close(errs)
 
-	for err := range errs {
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent install failed on round %d: %v", round, err)
+			}
+		}
+
+		active, err := installer.Store.ReadActive(fixtureNamespace)
 		if err != nil {
-			t.Fatalf("concurrent install failed: %v", err)
+			t.Fatalf("ReadActive failed: %v", err)
+		}
+		if active.Version != "1.0.0" {
+			t.Fatalf("unexpected active version: %q", active.Version)
+		}
+
+		policy, err := installer.Store.ReadPolicy(fixtureNamespace)
+		if err != nil {
+			t.Fatalf("ReadPolicy failed: %v", err)
+		}
+		if policy.PinnedVersion != active.Version {
+			t.Errorf("policy pinned version = %q, want active version %q", policy.PinnedVersion, active.Version)
+		}
+
+		resolved, err := installer.Store.Resolve(fixtureNamespace, installer.Shell)
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved.Receipt.ModuleVersion != active.Version {
+			t.Errorf("resolved receipt version = %q, want active version %q", resolved.Receipt.ModuleVersion, active.Version)
+		}
+
+		replacedDir := installer.Store.VersionDir(fixtureNamespace, active.Version) + ".replaced"
+		if _, err := os.Stat(replacedDir); !os.IsNotExist(err) {
+			t.Errorf("replaced directory %q still exists", replacedDir)
 		}
 	}
+}
 
-	active, err := installer.Store.ReadActive(fixtureNamespace)
-	if err != nil {
-		t.Fatalf("ReadActive failed: %v", err)
-	}
-	if active.Version != "1.0.0" && active.Version != "1.1.0" {
-		t.Fatalf("unexpected active version: %q", active.Version)
-	}
+func TestABusyNamespaceLockAsksTheUserToRetry(t *testing.T) {
+	installer := pinFixtureInstaller(t)
+	previous := lockDeadline
+	lockDeadline = 50 * time.Millisecond
+	t.Cleanup(func() { lockDeadline = previous })
 
-	policy, err := installer.Store.ReadPolicy(fixtureNamespace)
-	if err != nil {
-		t.Fatalf("ReadPolicy failed: %v", err)
-	}
-	if policy.PinnedVersion != active.Version {
-		t.Errorf("policy pinned version = %q, want active version %q", policy.PinnedVersion, active.Version)
-	}
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = lockfile.With(installer.Store.LockPath(fixtureNamespace), 5*time.Second, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	defer close(release)
 
-	resolved, err := installer.Store.Resolve(fixtureNamespace, installer.Shell)
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
+	_, err := installer.Run(context.Background(), Request{
+		Namespace: fixtureNamespace,
+		Policy:    catalog.Policy{Version: "1.0.0"},
+	})
+	if err == nil {
+		t.Fatal("install succeeded while the namespace lock was held")
 	}
-	if resolved.Receipt.ModuleVersion != active.Version {
-		t.Errorf("resolved receipt version = %q, want active version %q", resolved.Receipt.ModuleVersion, active.Version)
+	typed, ok := err.(problem.Problem)
+	if !ok {
+		t.Fatalf("expected a typed problem, got %T: %v", err, err)
 	}
-
-	replacedDir := installer.Store.VersionDir(fixtureNamespace, active.Version) + ".replaced"
-	if _, err := os.Stat(replacedDir); !os.IsNotExist(err) {
-		t.Errorf("replaced directory %q still exists", replacedDir)
+	if typed.Message != "another WSO2 CLI invocation is updating the product" {
+		t.Errorf("message = %q, want the busy-lock wording", typed.Message)
+	}
+	if typed.Recovery != "Retry the command." {
+		t.Errorf("recovery = %q, want %q", typed.Recovery, "Retry the command.")
+	}
+	if strings.Contains(typed.Message, "lockfile") || strings.Contains(typed.Error(), "lockfile") {
+		t.Errorf("the busy-lock error leaks the lockfile package name: %v", typed)
+	}
+	if strings.Contains(typed.Recovery, "permissions") {
+		t.Errorf("the busy-lock recovery asks about permissions: %q", typed.Recovery)
 	}
 }
 
