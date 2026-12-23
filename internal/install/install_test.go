@@ -229,7 +229,7 @@ func TestABusyNamespaceLockAsksTheUserToRetry(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected a typed problem, got %T: %v", err, err)
 	}
-	if typed.Message != "another WSO2 CLI invocation is updating the product" {
+	if typed.Message != "another Choreo CLI invocation is updating the product" {
 		t.Errorf("message = %q, want the busy-lock wording", typed.Message)
 	}
 	if typed.Recovery != "Retry the command." {

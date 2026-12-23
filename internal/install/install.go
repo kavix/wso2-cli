@@ -355,7 +355,7 @@ func (i Installer) activate(ctx context.Context, namespace string, selection cat
 	})
 	if errors.Is(err, lockfile.ErrBusy) {
 		return problem.New(problem.CategoryModuleProcess, "modules.install_failed",
-			"another WSO2 CLI invocation is updating the product").
+			"another Choreo CLI invocation is updating the product").
 			WithRecovery("Retry the command.")
 	}
 	var lockErr lockfile.Error
